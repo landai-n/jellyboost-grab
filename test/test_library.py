@@ -403,8 +403,9 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual((eps[1, 1]["jellyfin_id"], eps[1, 1]["name"], eps[1, 1]["air_date"]), ("e11", "A", "2020-01-10"))
         self.assertIsNone(eps[2, 1]["jellyfin_id"])
         self.assertEqual([self.store.current_file(t["id"], eps[k]["id"]) is not None for k in sorted(eps)], [True, True, False, False])
-        # episodes after the newest on disk are wanted; the ones on disk are not
-        self.assertEqual({k: v["wanted"] for k, v in eps.items()}, {(1, 1): 0, (1, 2): 0, (2, 1): 1, (2, 2): 1})
+        # following wants the episodes after the newest on disk that air from now on: S02E01 aired years ago
+        # (the back catalogue comes only when asked for), S02E02 airs in 2099; the ones on disk are not wanted
+        self.assertEqual({k: v["wanted"] for k, v in eps.items()}, {(1, 1): 0, (1, 2): 0, (2, 1): 0, (2, 2): 1})
 
     def test_ended_series_not_followed(self):
         self.show()

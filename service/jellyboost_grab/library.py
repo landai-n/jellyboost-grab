@@ -17,6 +17,18 @@ from . import probe as probe_mod
 from .store import now
 
 log = logging.getLogger("jbg.library")
+FOLLOW_GRACE = timedelta(days=14)  # an episode aired this long before a series is followed still comes
+
+
+def _followed_since(title: dict) -> str:
+    """The air date (YYYY-MM-DD) from which a followed series' episodes are wanted."""
+    try:
+        added = datetime.fromisoformat(title["added_at"])
+    except (KeyError, TypeError, ValueError):
+        added = datetime.now(timezone.utc)
+    return (added - FOLLOW_GRACE).date().isoformat()
+
+
 SEASON_DIR = re.compile(r"^(season\s*\d+|specials)$", re.IGNORECASE)
 
 
@@ -266,10 +278,13 @@ class Library:
         if folder:
             s.update("titles", title["id"], {"folder": folder})
         if files and title["wanted"]:
-            newest = max(files)
+            # following means the episodes from now on, not the back catalogue after the newest file on disk
+            # (PAW Patrol: 173 old episodes); older ones come only when asked for (POST /titles with seasons)
+            newest, since = max(files), _followed_since(title)
             for eid in new_ids:
                 ep = s.get("episodes", eid)
-                if (ep["season"], ep["episode"]) > newest and ep["season"] > 0 and not s.current_file(title["id"], eid):
+                if ((ep["season"], ep["episode"]) > newest and ep["season"] > 0 and (ep["air_date"] or "9999") >= since
+                        and not s.current_file(title["id"], eid)):
                     s.update("episodes", eid, {"wanted": 1})
 
     def _vanished(self, counts: dict) -> None:
