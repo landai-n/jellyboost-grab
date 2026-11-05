@@ -1,6 +1,12 @@
 name: ci
 
 on:
+  workflow_dispatch:
+    inputs:
+      force_cloud:
+        description: Use GitHub-hosted Ubuntu instead of a local VM
+        type: boolean
+        default: false
   push:
     branches: ["**"]
     tags: ["v*"]
@@ -10,8 +16,15 @@ permissions:
   contents: read
 
 jobs:
+  runner:
+    name: Select execution environment
+    uses: ./.github/workflows/runner-routing.yml
+    with:
+      force_cloud: ${{ inputs.force_cloud || false }}
+
   test:
-    runs-on: ubuntu-latest
+    needs: runner
+    runs-on: ${{ needs.runner.outputs.runner }}
     steps:
       - uses: actions/checkout@v4
       - name: grab tests (standard library only)
@@ -40,9 +53,9 @@ jobs:
           docker logs grab; exit 1
 
   publish:
-    needs: test
+    needs: [runner, test]
     if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-latest
+    runs-on: ${{ needs.runner.outputs.runner }}
     permissions:
       contents: read
       packages: write
