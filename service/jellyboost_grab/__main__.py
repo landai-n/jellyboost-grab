@@ -18,7 +18,7 @@ from dataclasses import dataclass
 
 from .deluge import Deluge
 
-from . import __version__, config, services
+from . import __version__, config, services, tiers
 from .api import Api, search_json, serve
 from .config import read_secret
 from .nfo import NfoReader
@@ -107,9 +107,13 @@ def background(parts: Parts, stop: threading.Event, retry: float = RETRY) -> thr
         parts.link.seen = True
         log.info("Jellyboost %s answers", parts.jellyboost.version or "?")
         try:
-            log.info("household languages from Jellyboost: %s", parts.jellyboost.languages())
+            langs = parts.jellyboost.languages()
+            beyond = tiers.set_household(langs.get("household") or [])
+            log.info("household languages from Jellyboost: %s", ", ".join(tiers.HOUSEHOLD))
+            if beyond:
+                log.warning("the tiers only rank French and English: %s count for coverage only", ", ".join(beyond))
         except Exception as e:  # noqa: BLE001
-            log.warning("languages: %s", e)
+            log.warning("languages (keeping %s): %s", ", ".join(tiers.HOUSEHOLD), e)
         try:
             log.info("library sync: %s", parts.library.sync())
         except Exception:  # noqa: BLE001

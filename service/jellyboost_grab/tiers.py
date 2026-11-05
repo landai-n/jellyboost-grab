@@ -219,7 +219,18 @@ def measure(streams: Streams, original_language: str | None) -> Tier:
 
 
 # ---- coverage: which household languages a file serves, whatever its tier
-HOUSEHOLD = ("french", "english")  # the languages the ladder serves, in display order
+HOUSEHOLD = ("french", "english")  # the languages the ladder serves, in display order; set_household() replaces it
+LADDER_LANGUAGES = {"french", "english"}  # the only languages the ladders and the estimates know
+
+
+def set_household(codes: list[str]) -> tuple[str, ...]:
+    """The household from Jellyboost's Languages endpoint ('fr', 'en'...), in its order. An empty list keeps the
+    current one. Returns the languages the ladders don't model (they still count for covers() and lost())."""
+    global HOUSEHOLD
+    keys = tuple(dict.fromkeys(k for k in (lang_key(c) for c in codes) if k not in ("", "und")))
+    if keys:
+        HOUSEHOLD = keys
+    return tuple(k for k in HOUSEHOLD if k not in LADDER_LANGUAGES)
 
 
 def covers(streams: Streams, original_language: str | None) -> list[str]:

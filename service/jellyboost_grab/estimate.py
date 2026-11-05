@@ -197,7 +197,6 @@ def _expect(p: dict[str, float], original_language: str | None, source: str, evi
         tier = tiers.measure(streams, original_language).tier
         total += weight * tier
         by_tier[tier] = by_tier.get(tier, 0.0) + weight
-        # TODO: tiers.HOUSEHOLD is fixed (french, english); take the household from Jellyboost's Languages endpoint.
         if len(tiers.covers(streams, original_language)) == len(tiers.HOUSEHOLD):
             p_all += weight
     mass = sum(by_tier.values()) or 1.0

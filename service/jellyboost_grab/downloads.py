@@ -26,6 +26,7 @@ SUB_EXT = {"srt", "ass", "ssa", "vtt", "sup", "sub", "idx"}
 ACTIVE = "Downloading"
 METADATA = "Downloading Metadata"
 FINAL = ("imported", "rejected", "failed", "removed")
+MAX_RECHECKS = 3  # a finished torrent whose files aren't on disk
 ALREADY_IN_SESSION = re.compile(r"already in session \(([0-9a-fA-F]{40})\)")
 STALL_PREFIXES = ("dead:", "stalled:", "too slow:", "no metadata")
 STATUS_KEYS = ["files", "file_progress", "save_path", "state", "total_done", "total_wanted", "progress",
@@ -126,9 +127,12 @@ def verdict(conf: Conf, row: dict, t: dict, now_ts: float) -> str | None:
 
 
 def default_fetch(raw: dict) -> bytes | str:
-    """The .torrent bytes of a Prowlarr result, or a magnet URI."""
-    url, magnet = raw.get("downloadUrl"), raw.get("magnetUrl")
-    if url:
+    """The .torrent bytes of a Prowlarr result, or a magnet URI. Prowlarr gives a magnet as a proxy URL in magnetUrl
+    (it redirects to the magnet), and often the magnet itself as guid; the info hash is the last resort."""
+    err = None
+    for url in (raw.get("downloadUrl"), raw.get("magnetUrl")):
+        if not url:
+            continue
         try:
             got = fetch_release(url)
             if isinstance(got, str) or got[:1] == b"d":
@@ -136,10 +140,14 @@ def default_fetch(raw: dict) -> bytes | str:
             err = "not a torrent"
         except ClientError as e:
             err = str(e)
-        if not magnet:
-            raise DownloadError(f"cannot fetch the torrent: {err}")
-    if magnet and magnet.startswith("magnet:"):
-        return magnet
+    guid = raw.get("guid") or ""
+    if guid.startswith("magnet:"):
+        return guid
+    h = raw.get("infoHash") or ""
+    if re.fullmatch(r"[0-9a-fA-F]{40}", h):
+        return f"magnet:?xt=urn:btih:{h.lower()}"
+    if err:
+        raise DownloadError(f"cannot fetch the torrent: {err}")
     raise DownloadError("the result has no download link")
 
 
@@ -316,11 +324,32 @@ class Downloads:
                 return False  # priorities changed under us, or the last pieces are still checking
             out.append({"path": os.path.join(base, files[i]["path"]), "size": files[i]["size"],
                         "kind": "video" if i in vids else "sub"})
+        missing = [f["path"] for f in out if not os.path.exists(f["path"])]
+        if missing:
+            return self._recheck(row, st, missing)
+        self.store.x("DELETE FROM kv WHERE key=?", (f"dl:{row['id']}:rechecks",))
         self.store.kv_put(f"dl:{row['id']}:files", json.dumps(out))
         fields.update(state="completed", progress=1, rate=0, eta=0, finished_at=now())
         self.store.update("downloads", row["id"], fields)
         self.store.event("downloaded", row["title_id"], None, row["id"], files=len(out))
         return True
+
+    def _recheck(self, row: dict, st: dict, missing: list[str]) -> bool:
+        """Deluge says finished but a file isn't on disk: have Deluge check its data again (it then downloads what is
+        missing), up to MAX_RECHECKS times before failing."""
+        key = f"dl:{row['id']}:rechecks"
+        n = int(self.store.kv_get(key) or 0)
+        what = f"{missing[0]} is missing (Deluge: {st.get('state')}, save path {st.get('save_path')})"
+        if n >= MAX_RECHECKS:
+            self._fail(row, what)
+            return False
+        log.warning("%s; recheck %d/%d", what, n + 1, MAX_RECHECKS)
+        self.store.kv_put(key, str(n + 1))
+        try:
+            self.deluge.call("core.force_recheck", [row["info_hash"]])
+        except ClientError as e:
+            log.warning("recheck of %s: %s", row["info_hash"], e)
+        return False
 
     def _fail(self, row: dict, error: str) -> None:
         log.warning("download %s failed: %s", row["id"], error)
@@ -510,10 +539,16 @@ class Downloads:
         tid = None
         try:
             d.ensure_label(conf.label)
-            if isinstance(source, bytes):
-                got = d.call("core.add_torrent_file", "probe.torrent", base64.b64encode(source).decode(), opts)
-            else:
-                got = d.call("core.add_torrent_magnet", source, opts)
+            try:
+                if isinstance(source, bytes):
+                    got = d.call("core.add_torrent_file", "probe.torrent", base64.b64encode(source).decode(), opts)
+                else:
+                    got = d.call("core.add_torrent_magnet", source, opts)
+            except ClientError as e:
+                m = ALREADY_IN_SESSION.search(str(e))
+                if not m:
+                    raise
+                return self._probe_existing(m.group(1).lower())
             if not got:
                 log.info("probe: deluge refused the torrent (already added?)")
                 return False
@@ -553,6 +588,29 @@ class Downloads:
                     d.remove(tid, True)
                 except ClientError as e:
                     log.warning("cannot remove probe torrent %s: %s", tid, e)
+
+    def _probe_existing(self, tid: str) -> tiers.Streams | None | bool:
+        """Deluge already has the torrent (a download of ours, or one left by Sonarr or Radarr): read its main video in
+        place once it is complete, never changing or removing that torrent. Its pieces may have arrived in any order, so
+        a partial file gives no verdict."""
+        st = self._status(tid)
+        files = st.get("files") or []
+        vids = meta.videos(files)
+        if not vids:
+            return False if not files else None
+        idx = files.index(max(vids, key=lambda f: f["size"]))
+        progress = st.get("file_progress") or []
+        if idx >= len(progress) or progress[idx] < 1.0:
+            log.info("probe: torrent %s is already in Deluge, its video not complete yet", tid)
+            return False
+        path = os.path.join(self.conf.deluge_to_local(st.get("save_path") or self.conf.downloads_deluge), files[idx]["path"])
+        try:
+            r = self._probe_file(path)
+        except Exception as e:
+            log.info("probe: %s unreadable: %s", path, e)
+            return None
+        streams = r["streams"]
+        return streams if r.get("video") and streams.audio else None
 
     def _probe_file(self, path: str) -> dict:
         if self._ffprobe is None:

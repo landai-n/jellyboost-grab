@@ -14,7 +14,7 @@ What each module owns and how they call each other. DESIGN.md says why; this fil
 | `nfo.py` | `NfoReader`: reads an NFO-only torrent through Deluge |
 | `config.py` | `Conf` (every setting, `JBG_*` variables), `load()`, `read_secret()`, path mapping helpers |
 | `store.py` | the schema and `Store` (generic `q/one/x/insert/update/get`, titles, episodes, files, events, reliability, blocklist, priors, torrent cache) |
-| `tiers.py` | `Streams`, `measure()`, `covers()`, `lost()`, `label()`, `lang_key()`, `sidecar_langs()`, `FLOOR`. Copied from arr-releases on 2026-11-05; `HOUSEHOLD` is still fixed (TODO: take it from Jellyboost's Languages endpoint) |
+| `tiers.py` | `Streams`, `measure()`, `covers()`, `lost()`, `label()`, `lang_key()`, `sidecar_langs()`, `FLOOR`. Copied from arr-releases on 2026-11-05; `HOUSEHOLD` comes from Jellyboost's Languages endpoint at startup (`set_household`); the ladders still rank French and English only |
 | `deluge.py` | `Deluge` (JSON-RPC), `fetch_release()`, `ClientError`, `read_api_key()`. Copied from arr-releases' `clients.py` on 2026-11-05 |
 | `jellyboost.py` | `Jellyboost` client for the service endpoints of CONTRACT.md section 3, `TmdbKey`, `Link` |
 | `services.py` | writes `service.json` (CONTRACT.md section 1) and creates the downloads folders |

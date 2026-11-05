@@ -30,6 +30,12 @@ def bencode(v) -> bytes:
     return b"d" + b"".join(bencode(k) + bencode(v[k]) for k in sorted(v)) + b"e"
 
 
+def touch(root: str, *paths: str) -> None:
+    for p in paths:
+        os.makedirs(os.path.dirname(os.path.join(root, p)), exist_ok=True)
+        open(os.path.join(root, p), "w").close()
+
+
 def torrent(name: str, files: list[tuple[str, int]]) -> bytes:
     return bencode({"info": {"name": name, "piece length": 16384,
                              "files": [{"length": n, "path": p.split("/")} for p, n in files]}})
@@ -198,6 +204,7 @@ class Poll(Base):
                       {"path": "Movie.2020.1080p.WEB-GRP/Movie.nfo", "size": 10},
                       {"path": "Movie.2020.1080p.WEB-GRP/Sample/sample.mkv", "size": 50},
                       {"path": "Movie.2020.1080p.WEB-GRP/Subs/English.srt", "size": 5}]}
+        touch(self.tmp.name, "Movie.2020.1080p.WEB-GRP/Movie.2020.1080p.WEB-GRP.mkv", "Movie.2020.1080p.WEB-GRP/Subs/English.srt")
         self.dl.poll()
         row = self.store.get("downloads", did)
         self.assertEqual(row["state"], "completed")
@@ -214,6 +221,33 @@ class Poll(Base):
                                                   {"path": "c.mkv", "size": 1}, {"path": "English.srt", "size": 1}]}
         self.dl.poll()
         self.assertEqual(self.store.get("downloads", did)["state"], "downloading")
+
+    def test_finished_but_missing_on_disk_is_rechecked_then_fails(self):
+        did = self.start_movie()
+        self.deluge.live = {"abc123": {"state": "Seeding", "progress": 100.0, "is_finished": True}}
+        self.deluge.status["abc123"] = {"save_path": "/dl", "state": "Seeding", "file_progress": [1.0, 0, 0, 1.0],
+                                        "files": [{"path": "a.mkv", "size": 9}, {"path": "b.nfo", "size": 1},
+                                                  {"path": "c.mkv", "size": 1}, {"path": "English.srt", "size": 1}]}
+        for _ in range(downloads.MAX_RECHECKS):
+            self.dl.poll()
+            self.assertEqual(self.store.get("downloads", did)["state"], "downloading")
+        self.assertEqual(self.deluge.of("core.force_recheck"), [(["abc123"],)] * downloads.MAX_RECHECKS)
+        self.dl.poll()
+        row = self.store.get("downloads", did)
+        self.assertEqual(row["state"], "failed")
+        self.assertIn("a.mkv is missing (Deluge: Seeding, save path /dl)", row["error"])
+
+    def test_missing_file_that_reappears_completes(self):
+        did = self.start_movie()
+        self.deluge.live = {"abc123": {"state": "Seeding", "progress": 100.0, "is_finished": True}}
+        self.deluge.status["abc123"] = {"save_path": "/dl", "file_progress": [1.0, 0, 0, 1.0],
+                                        "files": [{"path": "a.mkv", "size": 9}, {"path": "b.nfo", "size": 1},
+                                                  {"path": "c.mkv", "size": 1}, {"path": "English.srt", "size": 1}]}
+        self.dl.poll()
+        touch(self.tmp.name, "a.mkv", "English.srt")
+        self.dl.poll()
+        self.assertEqual(self.store.get("downloads", did)["state"], "completed")
+        self.assertIsNone(self.store.kv_get(f"dl:{did}:rechecks"))
 
     def test_vanished_torrent_fails_after_two_polls(self):
         did = self.start_movie()
@@ -442,6 +476,33 @@ class Probe(Base):
         self.assertIsNone(self.dl.probe_header(cand("Movie.2020.1080p.WEB-GRP"), self.movie))
         self.assertEqual(self.deluge.removed, [])
 
+    def already_in_session(self, file_progress):
+        hash_ = "01f80f3e004459e01dd6f9e70452955d554a52ff"
+        add = self.deluge.call
+
+        def call(method, *params):
+            if method == "core.add_torrent_file":
+                self.deluge.calls.append((method, params))
+                raise ClientError(f"Failure: AddTorrentError: Torrent already in session ({hash_}). (code 4)")
+            return add(method, *params)
+        self.deluge.call = call
+        self.deluge.status[hash_] = self.status() | {"save_path": "/dl", "file_progress": file_progress}
+        return hash_
+
+    def test_a_complete_torrent_already_in_deluge_is_read_in_place(self):
+        self.already_in_session([1.0, 1.0])
+        s = self.dl.probe_header(cand("Movie.2020.1080p.WEB-GRP"), self.movie)
+        self.assertEqual(s.audio, ["swedish", "french"])
+        self.assertEqual(self.probed, [os.path.join(self.tmp.name, "M/Movie.2020.1080p.WEB-GRP.mkv")])
+        self.assertEqual((self.deluge.removed, self.deluge.of("core.set_torrent_options")), ([], []))
+
+    def test_a_partial_torrent_already_in_deluge_gives_no_verdict(self):
+        c = cand("Movie.2020.1080p.WEB-GRP")
+        self.already_in_session([0, 0.4])
+        self.assertIsNone(self.dl.probe_header(c, self.movie))
+        self.assertEqual((self.probed, self.deluge.removed), ([], []))
+        self.assertIsNone(self.store.torrent_get(c.key))
+
     def test_magnet_sets_priorities_after_metadata(self):
         self.torrent = "magnet:?xt=urn:btih:abc123"
         states = iter([{"state": "Downloading Metadata", "files": []}])
@@ -461,6 +522,49 @@ class Probe(Base):
         self.result = {"streams": tiers.Streams(), "video": True, "duration": 1}
         self.assertIsNone(self.dl.probe_header(cand("Movie.2020.1080p.WEB-GRP"), self.movie))
 
+
+class DefaultFetch(unittest.TestCase):
+    MAGNET = "magnet:?xt=urn:btih:15ca8378a6d1f7dfac8e9326757d985a306b473e&tr=udp://t"
+
+    def setUp(self):
+        self.fetched = []
+        self.answers = {}
+        real = downloads.fetch_release
+
+        def fetch(url):
+            self.fetched.append(url)
+            got = self.answers.get(url)
+            if isinstance(got, Exception):
+                raise got
+            return got
+        downloads.fetch_release = fetch
+        self.addCleanup(setattr, downloads, "fetch_release", real)
+
+    def test_prowlarr_magnet_proxy_is_followed(self):
+        # publictracker2 or PublicTracker through Prowlarr: no downloadUrl, magnetUrl redirects to the magnet
+        self.answers["http://prowlarr/5/download"] = self.MAGNET
+        got = downloads.default_fetch({"magnetUrl": "http://prowlarr/5/download", "guid": "magnet:?xt=urn:btih:x"})
+        self.assertEqual(got, self.MAGNET)
+
+    def test_torrent_file_first(self):
+        self.answers["http://prowlarr/14/download"] = b"d8:announce"
+        self.assertEqual(downloads.default_fetch({"downloadUrl": "http://prowlarr/14/download"}), b"d8:announce")
+
+    def test_guid_magnet_when_the_proxy_fails(self):
+        self.answers["http://prowlarr/5/download"] = ClientError("download 500")
+        got = downloads.default_fetch({"magnetUrl": "http://prowlarr/5/download", "guid": self.MAGNET})
+        self.assertEqual(got, self.MAGNET)
+
+    def test_info_hash_last(self):
+        got = downloads.default_fetch({"infoHash": "686F82532004B3173C04918AC82362E60C636675"})
+        self.assertEqual(got, "magnet:?xt=urn:btih:686f82532004b3173c04918ac82362e60c636675")
+
+    def test_nothing_usable(self):
+        self.answers["http://x/dl"] = ClientError("download 404")
+        with self.assertRaisesRegex(downloads.DownloadError, "download 404"):
+            downloads.default_fetch({"downloadUrl": "http://x/dl"})
+        with self.assertRaisesRegex(downloads.DownloadError, "no download link"):
+            downloads.default_fetch({"title": "x"})
 
 
 class Disabled(unittest.TestCase):
