@@ -148,9 +148,12 @@ class Library:
                               "outside", "archived", "restored", "unmatched", "errors"), 0)
 
     def _inside(self, local: str) -> bool:
-        """Is this local path under the library? Items elsewhere (/archives) are never touched."""
+        """Is this local path a library file? Items elsewhere (/archives) are never touched, and neither are the
+        .strm placeholders that stand in for archived files (/media/archived/…): the file is on the archive disk."""
         root = os.path.normpath(self.conf.library)
         p = os.path.normpath(local)
+        if p.lower().endswith(".strm"):
+            return False
         return p == root or p.startswith(root.rstrip("/") + "/")
 
     def _archive(self, title: dict, episode_id: int | None, counts: dict) -> None:

@@ -23,6 +23,7 @@ from .release import MULTI, PLAIN, VF, VOSTFR, Release
 FEATURES = ("orig", "fr_audio", "en_audio", "en_subs", "fr_subs")
 SHRINK = 2.0      # how many files the default is worth when the priors update it
 CERTAIN = 0.99
+GROUNDED_FILES = 3  # measured files of the same group before its history counts
 
 
 def features(streams: tiers.Streams, original_language: str | None) -> dict[str, bool]:
@@ -98,9 +99,26 @@ class Estimate:
     p_all: float                  # probability that both household languages are served
     source: str                   # nfo, files, prior, title
     evidence: dict = field(default_factory=dict)  # files behind each prior level
+    title_tier: float | None = None  # the expected tier from the title alone, before any prior
+
+    @property
+    def ranking_tier(self) -> float:
+        """The expected tier used to rank: an estimate that isn't grounded can't look better than its title alone
+        promises (a class average may make it look worse, never better)."""
+        if self.grounded or self.title_tier is None:
+            return self.expected_tier
+        return max(self.expected_tier, self.title_tier)
+
+    @property
+    def grounded(self) -> bool:
+        """Whether the estimate rests on this release itself (NFO, probe) or on at least 3 measured files of its group.
+        A class average ("MULTi files usually…") is not enough: that's how BYOR's missing English subtitles slipped by."""
+        if self.source in ("nfo", "probe", "file"):
+            return True
+        return any(n >= GROUNDED_FILES for k, n in self.evidence.items() if k.startswith(("group", "title+group")))
 
     def to_dict(self) -> dict:
-        return {"p": {k: round(v, 3) for k, v in self.p.items()}, "expectedTier": round(self.expected_tier, 2),
+        return {"grounded": self.grounded, "rankingTier": round(self.ranking_tier, 2), "p": {k: round(v, 3) for k, v in self.p.items()}, "expectedTier": round(self.expected_tier, 2),
                 "likelyTier": self.likely_tier, "likelyLabel": tiers.label(self.likely_tier),
                 "pAll": round(self.p_all, 3), "source": self.source, "evidence": self.evidence}
 
@@ -108,6 +126,7 @@ class Estimate:
 def estimate(r: Release, original_language: str | None, priors: list[Prior] = (), indexer: str | None = None,
              file_subs: list[str] = (), nfo: tiers.Streams | None = None) -> Estimate:
     p = defaults(r, original_language)
+    title_tier = _expect(dict(p), original_language, "title", {}).expected_tier
     source = "title"
     evidence = {}
     for name, keep in _levels(r, indexer):
@@ -133,7 +152,9 @@ def estimate(r: Release, original_language: str | None, priors: list[Prior] = ()
         seen = features(nfo, original_language)
         p = {f: CERTAIN if seen[f] else 1 - CERTAIN for f in FEATURES}
         source = "nfo"
-    return _expect(p, original_language, source, evidence)
+    out = _expect(p, original_language, source, evidence)
+    out.title_tier = title_tier
+    return out
 
 
 def from_streams(streams: tiers.Streams, original_language: str | None, source: str) -> Estimate:

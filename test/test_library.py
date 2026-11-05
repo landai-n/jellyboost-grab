@@ -457,6 +457,17 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(self.store.q("SELECT state FROM files")[0]["state"], "archived")
         self.assertNotIn("archives", self.store.title_by_tmdb("movie", 11)["folder"])
 
+    def test_strm_placeholder_is_outside(self):
+        # archived titles leave a .strm stand-in under /media/archived/: the file is on the archive disk
+        p = self.movie()
+        self.lib.sync()
+        os.remove(p)
+        self.touch("archived/movies/Film (1999)/Film (1999).strm")
+        self.jf.mv[0]["path"] = "/media/archived/movies/Film (1999)/Film (1999).strm"
+        self.pr.paths.clear()
+        c = self.lib.sync()
+        self.assertEqual((c["outside"], c["archived"], c["deleted"], self.pr.paths), (1, 1, 0, []))
+
     def test_series_episodes_outside(self):
         self.show()
         self.lib.sync()

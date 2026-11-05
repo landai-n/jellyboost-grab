@@ -260,8 +260,9 @@ class Searcher:
     def _probe(self, ranked: list[Candidate], title: dict) -> dict[str, tiers.Streams]:
         """Header probes of the top candidates whose estimate is still unsure."""
         out: dict[str, tiers.Streams] = {}
-        unsure = [c for c in ranked if not c.rejected and c.estimate and c.estimate.source in ("title", "prior")
-                  and UNSURE[0] <= c.estimate.p_all <= UNSURE[1]]
+        # worth a probe: an estimate with nothing of the release or its group behind it, or an ambiguous one
+        unsure = [c for c in ranked if not c.rejected and c.estimate and c.estimate.source in ("title", "prior", "files")
+                  and (not c.estimate.grounded or UNSURE[0] <= c.estimate.p_all <= UNSURE[1])]
         for c in unsure[:self.conf.max_probes]:
             row = self.store.torrent_get(c.key)
             cached = row.get("probe") if row else None

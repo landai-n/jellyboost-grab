@@ -59,7 +59,9 @@ class Candidate:
     def sort_key(self) -> tuple:
         e = self.estimate
         seeders = self.raw.get("seeders") or 0
-        return (round(e.expected_tier, 1), -round(e.p_all, 1), self.penalty, -SOURCE_RANK.get(self.release.source, 1),
+        # without history of its own, a release ranks no better than its title promises (estimate.ranking_tier):
+        # a known good release is not beaten by an unknown one's class average; a probe or an NFO settles it
+        return (round(e.ranking_tier, 1), -round(e.p_all, 1), self.penalty, -SOURCE_RANK.get(self.release.source, 1),
                 -min(seeders, 30), -(self.raw.get("size") or 0))
 
     def to_dict(self) -> dict:

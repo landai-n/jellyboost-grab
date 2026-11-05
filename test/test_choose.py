@@ -149,6 +149,22 @@ class Choose(unittest.TestCase):
         ranked = choose.rank([choose.screen(r, self.target()) for r in self.results()], self.target(), [])
         self.assertIn("BYOR", choose.pick(ranked).raw["title"])
 
+    def test_known_good_beats_an_unknown_class_average(self):
+        # staging, 2026-11-05: an unknown MULTi group (no history) rode the class average to "T1" over GRACE at T3
+        multi_files = [prior("X%d" % i, MULTI, tiers.Streams(audio=["french", "swedish"], subs=["english", "french"]))
+                       for i in range(40)]
+        grace = [prior("GRACE", PLAIN, GRACE) for _ in range(3)]
+        results = [
+            {"title": "Trouble.Echange.S01.MULTi.VFF.1080p.WEB.EAC3.5.1.H265-GL0P", "indexer": "PrivateTracker", "seeders": 20, "size": int(4 * GB)},
+            {"title": "A Couple of Lies S01E01 1080p WEB h264-GRACE", "indexer": "PublicTracker", "seeders": 5, "size": 2136323135},
+        ]
+        target = choose.Target("episode", ["A Couple of Lies", "Trouble echange"], "Swedish", season=1, episode=1,
+                               season_episodes=4)
+        ranked = choose.rank([choose.screen(r, target) for r in results], target, multi_files + grace)
+        gl0p = next(c for c in ranked if "GL0P" in c.raw["title"])
+        self.assertFalse(gl0p.estimate.grounded)
+        self.assertIn("GRACE", choose.pick(ranked).raw["title"])
+
     def test_with_priors_grace_wins(self):
         priors = [prior("BYOR", MULTI, BYOR) for _ in range(3)] + [prior("GRACE", PLAIN, GRACE) for _ in range(3)]
         ranked = choose.rank([choose.screen(r, self.target()) for r in self.results()], self.target(), priors)

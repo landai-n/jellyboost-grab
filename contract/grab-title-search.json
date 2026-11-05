@@ -47,6 +47,8 @@
             "bad": false
           },
           "estimate": {
+            "grounded": false,
+            "rankingTier": 4.61,
             "p": {
               "orig": 0.9,
               "fr_audio": 0.05,
@@ -92,6 +94,8 @@
             "bad": false
           },
           "estimate": {
+            "grounded": false,
+            "rankingTier": 5.08,
             "p": {
               "orig": 0.768,
               "fr_audio": 0.38,

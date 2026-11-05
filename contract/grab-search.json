@@ -40,6 +40,8 @@
             "bad": false
           },
           "estimate": {
+            "grounded": false,
+            "rankingTier": 5.08,
             "p": {
               "orig": 0.768,
               "fr_audio": 0.38,
@@ -121,6 +123,8 @@
           "bad": false
         },
         "estimate": {
+          "grounded": false,
+          "rankingTier": 5.08,
           "p": {
             "orig": 0.768,
             "fr_audio": 0.38,
@@ -180,6 +184,8 @@
             "downloadUrl": "http://x/Beta.S01.MULTi.1080p.WEB.EAC3.5.1.AV1-BYOR"
           },
           "estimate": {
+            "grounded": false,
+            "rankingTier": 5.08,
             "p": {
               "orig": 0.768,
               "fr_audio": 0.38,
