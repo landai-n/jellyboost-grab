@@ -153,7 +153,9 @@ class Choose(unittest.TestCase):
         # staging, 2026-11-05: an unknown MULTi group (no history) rode the class average to "T1" over GRACE at T3
         multi_files = [prior("X%d" % i, MULTI, tiers.Streams(audio=["french", "swedish"], subs=["english", "french"]))
                        for i in range(40)]
-        grace = [prior("GRACE", PLAIN, GRACE) for _ in range(3)]
+        # one GRACE file of this very title: the strongest evidence there is
+        grace = [estimate.Prior("GRACE", PLAIN, None, None, estimate.features(GRACE, "Swedish"), "a couple of lies"),
+                 prior("GRACE", PLAIN, GRACE)]
         results = [
             {"title": "Trouble.Echange.S01.MULTi.VFF.1080p.WEB.EAC3.5.1.H265-GL0P", "indexer": "PrivateTracker", "seeders": 20, "size": int(4 * GB)},
             {"title": "A Couple of Lies S01E01 1080p WEB h264-GRACE", "indexer": "PublicTracker", "seeders": 5, "size": 2136323135},

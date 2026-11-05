@@ -111,11 +111,14 @@ class Estimate:
 
     @property
     def grounded(self) -> bool:
-        """Whether the estimate rests on this release itself (NFO, probe) or on at least 3 measured files of its group.
+        """Whether the estimate rests on this release itself (NFO, probe), on a measured file of the same title from the
+        same group (another episode of the pack, an earlier copy), or on at least 3 measured files of its group.
         A class average ("MULTi files usually…") is not enough: that's how BYOR's missing English subtitles slipped by."""
         if self.source in ("nfo", "probe", "file"):
             return True
-        return any(n >= GROUNDED_FILES for k, n in self.evidence.items() if k.startswith(("group", "title+group")))
+        if self.evidence.get("title+group", 0) >= 1:
+            return True
+        return any(n >= GROUNDED_FILES for k, n in self.evidence.items() if k.startswith("group"))
 
     def to_dict(self) -> dict:
         return {"grounded": self.grounded, "rankingTier": round(self.ranking_tier, 2), "p": {k: round(v, 3) for k, v in self.p.items()}, "expectedTier": round(self.expected_tier, 2),
