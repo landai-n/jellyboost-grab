@@ -6,6 +6,7 @@ import base64
 import json
 import logging
 import os
+import re
 import threading
 import time
 from datetime import datetime
@@ -25,6 +26,7 @@ SUB_EXT = {"srt", "ass", "ssa", "vtt", "sup", "sub", "idx"}
 ACTIVE = "Downloading"
 METADATA = "Downloading Metadata"
 FINAL = ("imported", "rejected", "failed", "removed")
+ALREADY_IN_SESSION = re.compile(r"already in session \(([0-9a-fA-F]{40})\)")
 STALL_PREFIXES = ("dead:", "stalled:", "too slow:", "no metadata")
 STATUS_KEYS = ["files", "file_progress", "save_path", "state", "total_done", "total_wanted", "progress",
                "download_payload_rate", "eta"]
@@ -177,13 +179,18 @@ class Downloads:
             size = sum(files[i]["size"] for i in selected)
         try:
             self.deluge.ensure_label(self.conf.label)
-            if isinstance(source, bytes):
-                tid = self.deluge.call("core.add_torrent_file", "release.torrent", base64.b64encode(source).decode(), opts)
-            else:
-                tid = self.deluge.call("core.add_torrent_magnet", source, opts)
+            try:
+                if isinstance(source, bytes):
+                    tid = self.deluge.call("core.add_torrent_file", "release.torrent", base64.b64encode(source).decode(), opts)
+                else:
+                    tid = self.deluge.call("core.add_torrent_magnet", source, opts)
+            except ClientError as e:
+                tid = self._adopt(e, selected)
             if not tid:
                 raise DownloadError("deluge refused the torrent (already added?)")
             tid = str(tid).lower()
+            if self.store.q("SELECT id FROM downloads WHERE info_hash=? AND state IN ('queued','downloading','completed')", (tid,)):
+                raise DownloadError("already downloading")
             try:
                 self.deluge.call("label.set_torrent", tid, self.conf.label)
             except ClientError:
@@ -202,6 +209,22 @@ class Downloads:
         self.store.event("grabbed", title["id"], episode_ids[0] if episode_ids else None, did,
                          release=raw.get("title"), purpose=purpose, indexer=raw.get("indexer"))
         return did
+
+    def _adopt(self, error: ClientError, selected: list[int] | None) -> str:
+        """Deluge already has the torrent (left by Sonarr or Radarr, or added by hand): take it over, with its data,
+        instead of failing. Any other error is raised again."""
+        m = ALREADY_IN_SESSION.search(str(error))
+        if not m:
+            raise error
+        tid = m.group(1).lower()
+        log.info("torrent %s is already in Deluge: taken over", tid)
+        if selected is not None:
+            st = self._status(tid)
+            n = len(st.get("files") or [])
+            if n:
+                self.deluge.call("core.set_torrent_options", tid, {"file_priorities": [1 if i in selected else 0 for i in range(n)]})
+        self.deluge.call("core.resume_torrents", [tid])
+        return tid
 
     def _bump(self, group: str | None, indexer: str | None, **counts: int) -> None:
         if group:

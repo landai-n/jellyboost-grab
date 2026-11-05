@@ -128,6 +128,33 @@ class Start(Base):
             self.dl.start(self.series, [self.eps[3]], cand("Show.S01.1080p.WEB-GRP"), "missing")
         self.assertEqual(self.deluge.of("core.add_torrent_file"), [])
 
+    def test_a_torrent_already_in_deluge_is_taken_over(self):
+        # left in Deluge by Sonarr: Deluge refuses to add it again
+        hash_ = "01F80F3E004459E01DD6F9E70452955D554A52FF"
+        add = self.deluge.call
+
+        def call(method, *params):
+            if method == "core.add_torrent_file":
+                self.deluge.calls.append((method, params))
+                raise ClientError(f"Failure: AddTorrentError: Torrent already in session ({hash_.lower()}). (code 4)")
+            return add(method, *params)
+        self.deluge.call = call
+        self.deluge.status[hash_.lower()] = {"files": [{"path": "a.mkv", "size": 900}, {"path": "b.nfo", "size": 10},
+                                                       {"path": "s.mkv", "size": 50}, {"path": "e.srt", "size": 5}]}
+        did = self.start_movie()
+        self.assertEqual(self.store.get("downloads", did)["info_hash"], hash_.lower())
+        self.assertEqual(self.deluge.of("core.set_torrent_options")[0][1], {"file_priorities": [1, 0, 0, 1]})
+        self.assertEqual(self.deluge.of("core.resume_torrents"), [([hash_.lower()],)])
+        with self.assertRaisesRegex(downloads.DownloadError, "already downloading"):
+            self.start_movie()
+
+    def test_other_deluge_errors_still_fail(self):
+        def call(method, *params):
+            raise ClientError("disk full")
+        self.deluge.call = call
+        with self.assertRaisesRegex(downloads.DownloadError, "disk full"):
+            self.start_movie()
+
     def test_dry_run(self):
         self.conf.dry_run = True
         with self.assertRaises(downloads.DryRun):
