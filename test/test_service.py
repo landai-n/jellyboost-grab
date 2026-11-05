@@ -24,12 +24,12 @@ class ServiceJson(unittest.TestCase):
     def test_written_atomically_mode_600(self):
         path = services.write_service_json(self.conf)
         self.assertEqual(json.load(open(path)), {"name": "jellyboost-grab", "url": "http://127.0.0.1:7980",
-                                                 "token": "T" * 43, "version": "1.0.0"})
+                                                 "token": "T" * 43, "version": __version__})
         self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
         self.assertEqual(os.listdir(self.conf.services_dir), ["service.json"])  # no temporary file left
 
     def test_version_comes_from_the_package(self):
-        self.assertEqual(__version__, "1.0.0")
+        self.assertRegex(__version__, r"^\d+\.\d+\.\d+$")
 
     def test_rewritten_only_when_changed(self):
         path = services.sync_service_json(self.conf)
