@@ -1,0 +1,54 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/titles/1/rescan",
+    "auth": "bearer"
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "measured": 1,
+      "missing": 0,
+      "files": [
+        {
+          "id": 1,
+          "path": "/media/movies/Alpha (2020)/Alpha.2020.1080p.WEB-GRP.mkv",
+          "size": 10,
+          "sceneName": "Alpha.2020.MULTi-GRP",
+          "streams": {
+            "audio": [
+              "french"
+            ],
+            "subs": []
+          },
+          "tier": 2,
+          "tierLabel": "T2",
+          "covers": [
+            "french"
+          ],
+          "state": "current",
+          "measuredAt": "2026-11-05T09:16:57+00:00"
+        },
+        {
+          "id": 2,
+          "path": "/media/movies/Alpha (2020)/Alpha.2020.720p.mkv",
+          "size": 10,
+          "sceneName": "Alpha.2020.MULTi-GRP",
+          "streams": {
+            "audio": [
+              "english"
+            ],
+            "subs": []
+          },
+          "tier": 5,
+          "tierLabel": "T5",
+          "covers": [
+            "english"
+          ],
+          "state": "replaced",
+          "measuredAt": "2026-11-05T09:16:57+00:00"
+        }
+      ]
+    }
+  }
+}

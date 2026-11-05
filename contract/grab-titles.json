@@ -1,0 +1,62 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/titles",
+    "auth": "bearer"
+  },
+  "response": {
+    "status": 200,
+    "body": [
+      {
+        "id": 1,
+        "kind": "movie",
+        "tmdbId": 100,
+        "imdbId": "tt0000100",
+        "name": "Alpha",
+        "year": 2020,
+        "originalLanguage": "english",
+        "status": "Released",
+        "releaseDate": "2020-01-01",
+        "available": true,
+        "wanted": true,
+        "source": "library",
+        "hasFile": true,
+        "tier": 3,
+        "tierLabel": "T3",
+        "episodes": {
+          "total": 1,
+          "aired": 1,
+          "onDisk": 1,
+          "wanted": 1
+        },
+        "searching": false,
+        "downloading": false
+      },
+      {
+        "id": 2,
+        "kind": "series",
+        "tmdbId": 200,
+        "imdbId": null,
+        "name": "Beta",
+        "year": 2019,
+        "originalLanguage": "swedish",
+        "status": null,
+        "releaseDate": null,
+        "available": true,
+        "wanted": true,
+        "source": "library",
+        "hasFile": true,
+        "tier": 2,
+        "tierLabel": "T2",
+        "episodes": {
+          "total": 3,
+          "aired": 2,
+          "onDisk": 1,
+          "wanted": 3
+        },
+        "searching": false,
+        "downloading": true
+      }
+    ]
+  }
+}

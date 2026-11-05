@@ -1,0 +1,24 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/priors",
+    "auth": "bearer"
+  },
+  "response": {
+    "status": 200,
+    "body": [
+      {
+        "group": "GRP",
+        "class": "multi",
+        "n": 3,
+        "rates": {
+          "en_audio": 1.0,
+          "en_subs": 0.0,
+          "fr_audio": 0.0,
+          "fr_subs": 0.0,
+          "orig": 0.667
+        }
+      }
+    ]
+  }
+}

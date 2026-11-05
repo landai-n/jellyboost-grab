@@ -1,0 +1,45 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/lookup",
+    "body": {
+      "paths": [
+        "/media/movies/Alpha (2020)/Alpha.2020.1080p.WEB-GRP.mkv",
+        "/media/movies/Nowhere/Nowhere.mkv"
+      ]
+    },
+    "auth": "bearer"
+  },
+  "response": {
+    "status": 200,
+    "body": [
+      {
+        "path": "/media/movies/Alpha (2020)/Alpha.2020.1080p.WEB-GRP.mkv",
+        "titleId": 1,
+        "episodeId": null,
+        "fileId": 1,
+        "tier": 3,
+        "tierLabel": "T3",
+        "streams": {
+          "audio": [
+            "english"
+          ],
+          "subs": []
+        },
+        "covers": [
+          "english"
+        ]
+      },
+      {
+        "path": "/media/movies/Nowhere/Nowhere.mkv",
+        "titleId": null,
+        "episodeId": null,
+        "fileId": null,
+        "tier": null,
+        "tierLabel": null,
+        "streams": null,
+        "covers": null
+      }
+    ]
+  }
+}

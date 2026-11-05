@@ -1,0 +1,109 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/titles/2",
+    "auth": "bearer"
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "id": 2,
+      "kind": "series",
+      "tmdbId": 200,
+      "imdbId": null,
+      "name": "Beta",
+      "year": 2019,
+      "originalLanguage": "swedish",
+      "status": null,
+      "releaseDate": null,
+      "available": true,
+      "wanted": true,
+      "source": "library",
+      "hasFile": true,
+      "tier": 2,
+      "tierLabel": "T2",
+      "episodes": [
+        {
+          "id": 1,
+          "season": 1,
+          "episode": 1,
+          "name": "E1",
+          "airDate": "2020-01-01",
+          "wanted": true,
+          "file": {
+            "id": 3,
+            "path": "/media/series/Beta/Season 01/Beta.S01E01.mkv",
+            "size": 10,
+            "sceneName": "Alpha.2020.MULTi-GRP",
+            "streams": {
+              "audio": [
+                "english"
+              ],
+              "subs": []
+            },
+            "tier": 2,
+            "tierLabel": "T2",
+            "covers": [
+              "english"
+            ],
+            "state": "current",
+            "measuredAt": "2026-11-05T09:16:57+00:00"
+          }
+        },
+        {
+          "id": 2,
+          "season": 1,
+          "episode": 2,
+          "name": "E2",
+          "airDate": "2020-01-08",
+          "wanted": true,
+          "file": null
+        },
+        {
+          "id": 3,
+          "season": 1,
+          "episode": 3,
+          "name": "E3",
+          "airDate": "2999-01-01",
+          "wanted": true,
+          "file": null
+        }
+      ],
+      "searching": false,
+      "downloading": true,
+      "seasons": [
+        {
+          "season": 1,
+          "wanted": true,
+          "episodes": 3,
+          "aired": 2,
+          "onDisk": 1
+        }
+      ],
+      "downloads": [
+        {
+          "id": 1,
+          "titleId": 2,
+          "episodeIds": [
+            2
+          ],
+          "purpose": "missing",
+          "title": "Beta S01E01 1080p WEB h264-GRACE",
+          "indexer": "PrivateTracker",
+          "state": "downloading",
+          "progress": 0.425,
+          "size": 943718400,
+          "sizeLeft": 542638080,
+          "rate": 2000000.0,
+          "eta": 300,
+          "expectedTier": 2,
+          "expectedTierLabel": "T2",
+          "searchId": 1,
+          "addedAt": "2026-11-05T09:16:57+00:00",
+          "error": null
+        }
+      ],
+      "schedule": []
+    }
+  }
+}

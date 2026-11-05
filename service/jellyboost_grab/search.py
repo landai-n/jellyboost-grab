@@ -1,0 +1,357 @@
+"""One search for a movie, an episode or a season: Prowlarr, screening, ranking, reads, pick.
+
+`decide()` stores the search with its whole decision (target, top candidates, rejections,
+pick and an ordered queue of fallbacks). `grab()` starts the next untried candidate of a
+stored search, so a rejected or stalled download leads to the next one without searching again."""
+from __future__ import annotations
+
+import logging
+from datetime import datetime, timedelta, timezone
+
+from . import tiers
+
+from . import choose, meta
+from . import estimate as est
+from . import prowlarr as prowlarr_mod
+from .choose import Candidate, Target
+from .release import norm, parse
+
+log = logging.getLogger("jellyboost-grab.search")
+
+AIR_DELAY = timedelta(hours=6)   # a new episode is searched this long after its air date
+QUEUE = 10                       # candidates kept for the fallbacks of a search
+TOP = 20                         # candidates stored with the search
+UNSURE = (0.2, 0.8)              # p_all range in which a probe is worth its download
+
+
+def utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def parse_time(text: str | None) -> datetime | None:
+    """An ISO date or datetime as an aware UTC datetime; None when empty or unreadable."""
+    if not text:
+        return None
+    try:
+        d = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
+
+
+def aired(air_date: str | None, now: datetime | None = None) -> bool:
+    """Whether an episode aired at least AIR_DELAY ago (a day with no time counts from its midnight, UTC)."""
+    d = parse_time(air_date)
+    return d is not None and d + AIR_DELAY <= (now or utcnow())
+
+
+def is_dry_run(exc: BaseException) -> bool:
+    from .downloads import DryRun
+    return isinstance(exc, DryRun)
+
+
+class Searcher:
+    def __init__(self, conf, store, prowlarr, nfo_reader, downloads, fetch_torrent=None, clock=None,
+                 results_ttl: float = 600):
+        self.conf, self.store, self.prowlarr, self.nfo, self.downloads = conf, store, prowlarr, nfo_reader, downloads
+        self._fetch = fetch_torrent or prowlarr_mod.torrent_bytes
+        self._clock = clock or utcnow
+        self._ttl = results_ttl
+        self._cache: dict[tuple, tuple[datetime, list[dict]]] = {}
+
+    # ---- the target
+    def target(self, title: dict, season: int | None = None, episode: int | None = None) -> Target:
+        names, seen = [], set()
+        for n in [title.get("name"), title.get("original_name"), *(title.get("names") or [])]:
+            if n and norm(n) not in seen:
+                seen.add(norm(n))
+                names.append(n)
+        if title["kind"] == "movie":
+            return Target("movie", names, title.get("original_language"), year=title.get("year"))
+        count = self.store.one("SELECT COUNT(*) n FROM episodes WHERE title_id=? AND season=?", (title["id"], season))["n"]
+        return Target("episode", names, title.get("original_language"), season=season, episode=episode,
+                      season_episodes=count or None)
+
+    def _missing_ids(self, title_id: int, season: int, also: int | None) -> list[int]:
+        """Aired, wanted episodes of the season with no current file (plus `also`)."""
+        now = self._clock()
+        rows = self.store.q("SELECT e.id, e.air_date FROM episodes e WHERE e.title_id=? AND e.season=? AND e.wanted=1"
+                            " AND NOT EXISTS (SELECT 1 FROM files f WHERE f.episode_id=e.id AND f.state='current')"
+                            " ORDER BY e.episode", (title_id, season))
+        ids = [r["id"] for r in rows if aired(r["air_date"], now)]
+        if also is not None and also not in ids:
+            ids.append(also)
+        return ids
+
+    # ---- the search
+    def decide(self, title_id: int, season: int | None = None, episode: int | None = None,
+               reason: str = "manual", reuse: bool = False) -> dict:
+        """Search, rank, read and pick; returns the stored search row (decision decoded).
+        `reuse` lets a recent Prowlarr answer for the same title stand in (the scheduler walks
+        many episodes of one series). Outcome: picked, nothing-better, no-results or error."""
+        title = self.store.get("titles", title_id)
+        if title is None:
+            raise LookupError(f"no title {title_id}")
+        ep_row = None
+        if title["kind"] == "series":
+            if season is None:
+                raise ValueError("a series search needs a season")
+            if episode is not None:
+                ep_row = self.store.one("SELECT * FROM episodes WHERE title_id=? AND season=? AND episode=?",
+                                        (title_id, season, episode))
+                if ep_row is None:
+                    raise LookupError(f"no episode S{season}E{episode} in title {title_id}")
+        else:
+            season = episode = None
+        target = self.target(title, season, episode)
+        ep_id = ep_row["id"] if ep_row else None
+        current = self.store.current_file(title_id, ep_id) if (title["kind"] == "movie" or ep_row) else None
+        cur_tier = None
+        if current:
+            cur_tier = current["tier"] if current.get("tier") is not None else tiers.FLOOR
+        purpose = "upgrade" if current else "missing"
+        decision: dict = {"target": target.to_dict(), "purpose": purpose, "reason": reason,
+                          "current": {"fileId": current["id"], "tier": cur_tier, "label": tiers.label(cur_tier)}
+                          if current else None}
+        try:
+            decision.update(self._decide(title, target, ep_row, cur_tier, purpose, reuse))
+            outcome = decision.pop("outcome")
+        except Exception as e:  # noqa: BLE001 - recorded, the caller decides
+            log.warning("search %s: %s", title.get("name"), e)
+            decision["error"] = str(e)
+            outcome = "error"
+        sid = self.store.insert("searches", {"title_id": title_id, "season": season, "episode": episode,
+                                             "at": self._now(), "reason": reason, "decision": decision,
+                                             "outcome": outcome})
+        pick = decision.get("pick")
+        self.store.event("searched", title_id, ep_id, outcome=outcome, searchId=sid, reason=reason,
+                         pick=pick["title"] if pick else None)
+        return self.store.get("searches", sid)
+
+    def _now(self) -> str:
+        return self._clock().isoformat(timespec="seconds")
+
+    def _results(self, title: dict, target: Target, reuse: bool) -> list[dict]:
+        key = (title["id"], target.kind)
+        hit = self._cache.get(key)
+        if reuse and hit and (self._clock() - hit[0]).total_seconds() < self._ttl:
+            return hit[1]
+        results = self.prowlarr.search_target(target)
+        self._cache[key] = (self._clock(), results)
+        return results
+
+    def _decide(self, title: dict, target: Target, ep_row: dict | None, cur_tier: int | None,
+                purpose: str, reuse: bool) -> dict:
+        results = self._results(title, target, reuse)
+        cands = [choose.screen(r, target) for r in results]
+        blocked = {b.lower() for b in self.store.blocked(title["id"])}
+        for c in cands:
+            if not c.rejected:
+                keys = {(c.raw.get("infoHash") or "").lower(), norm(c.raw.get("title")), c.key.lower()} - {""}
+                if keys & blocked:
+                    c.rejected = "blocklisted"
+        choose.attach_reliability(cands, self.store.reliability())
+        priors = self.store.priors_list()
+        ranked = choose.rank(cands, target, priors)
+        torrents: dict[str, bytes] = {}
+        if self.conf.torrent_reads:
+            self._read_torrents(ranked, torrents)
+            ranked = choose.rank(ranked, target, priors)
+        if self.conf.nfo_reads and self.nfo is not None:
+            self._read_nfos(ranked, torrents)
+            ranked = choose.rank(ranked, target, priors)
+        probed = self._probe(ranked, title) if self.conf.probe_reads and self.downloads is not None else {}
+        ranked = choose.rank(ranked, target, priors)
+        if probed:
+            for c in ranked:
+                if c.key in probed:
+                    c.estimate = est.from_streams(probed[c.key], target.original_language, "probe")
+                    c.notes.append("probed: " + tiers.label(c.estimate.likely_tier))
+            kept = sorted((c for c in ranked if not c.rejected), key=Candidate.sort_key)
+            ranked = kept + [c for c in ranked if c.rejected]
+
+        season_search = target.kind == "episode" and target.episode is None
+        if season_search:  # a whole season asked for: only packs make sense
+            for c in ranked:
+                if not c.rejected and not c.release.pack:
+                    c.rejected = "not a season pack"
+        viable = [c for c in ranked if not c.rejected]
+        out: dict = {"counts": {"results": len(results), "viable": len(viable), "rejected": _count_rejected(ranked)}}
+        if not viable:
+            out.update(outcome="no-results", candidates=[c.to_dict() for c in ranked[:TOP]], pick=None, queue=[])
+            return out
+        if cur_tier is not None:
+            # An upgrade must be expected better than the file we have (lower tier is better).
+            for c in viable:
+                if c.estimate.likely_tier >= cur_tier:
+                    c.rejected = f"not better than {tiers.label(cur_tier)}"
+            viable = [c for c in viable if not c.rejected]
+            out["counts"].update(viable=len(viable), rejected=_count_rejected(ranked))
+            ranked = viable + [c for c in ranked if c.rejected]
+            if not viable:
+                out.update(outcome="nothing-better", candidates=[c.to_dict() for c in ranked[:TOP]], pick=None, queue=[])
+                return out
+
+        pack_ids: list[int] = []
+        if target.kind == "episode" and purpose == "missing":
+            pack_ids = self._missing_ids(title["id"], target.season, ep_row["id"] if ep_row else None)
+        pick = _prefer_pack(viable, pack_ids)
+        order = [pick] + [c for c in viable if c is not pick]
+        queue = []
+        for c in order[:QUEUE]:
+            queue.append({"key": c.key, "raw": c.raw, "estimate": c.estimate.to_dict(), "files": c.files,
+                          "episodeIds": _covered(c, target, ep_row, pack_ids, purpose)})
+        e = pick.estimate
+        why = (f"best expected tier {tiers.label(e.likely_tier)} (expected {e.expected_tier:.1f}, all served "
+               f"{e.p_all:.0%}, from {e.source})")
+        if pick.release.pack and len(queue[0]["episodeIds"]) > 1:
+            why += f"; season pack covering {len(queue[0]['episodeIds'])} missing episodes"
+        out.update(outcome="picked", candidates=[c.to_dict() for c in ranked[:TOP]], queue=queue,
+                   pick={**pick.to_dict(), "key": pick.key, "episodeIds": queue[0]["episodeIds"]}, why=why, tried=[])
+        return out
+
+    # ---- reads
+    def _read_torrents(self, ranked: list[Candidate], bytes_by_key: dict[str, bytes]) -> None:
+        """File lists of the top candidates, from the cache or their .torrent."""
+        for c in [c for c in ranked if not c.rejected][:self.conf.max_torrent_reads]:
+            row = self.store.torrent_get(c.key)
+            files = row.get("files") if row else None
+            if files is None:
+                data = self._fetch(c.raw)
+                if data is None:  # a magnet: no file list until downloaded
+                    continue
+                try:
+                    files = meta.torrent_files(data)
+                except ValueError as e:
+                    log.debug("torrent %s: %s", c.raw.get("title"), e)
+                    continue
+                bytes_by_key[c.key] = data
+                self.store.torrent_put(c.key, files=files)
+            choose.apply_files(c, files)
+
+    def _read_nfos(self, ranked: list[Candidate], bytes_by_key: dict[str, bytes]) -> None:
+        reads = 0
+        for c in ranked:
+            if c.rejected or not c.files or not meta.nfo_files(c.files):
+                continue
+            if reads >= self.conf.max_nfo_reads:
+                break
+            reads += 1
+            row = self.store.torrent_get(c.key)
+            cached = row.get("nfo") if row else None
+            text = cached.get("text") if isinstance(cached, dict) else cached
+            if text is None:
+                data = bytes_by_key.get(c.key) or self._fetch(c.raw)
+                if data is None:
+                    continue
+                try:
+                    text = self.nfo.read(data, c.files)
+                except Exception as e:  # noqa: BLE001
+                    log.info("NFO of %s: %s", c.raw.get("title"), e)
+                    continue
+                if text is None:
+                    continue
+                self.store.torrent_put(c.key, nfo={"text": text})
+            streams = meta.parse_nfo(text)
+            if streams:
+                c.nfo = streams
+                c.notes.append("NFO read")
+
+    def _probe(self, ranked: list[Candidate], title: dict) -> dict[str, tiers.Streams]:
+        """Header probes of the top candidates whose estimate is still unsure."""
+        out: dict[str, tiers.Streams] = {}
+        unsure = [c for c in ranked if not c.rejected and c.estimate and c.estimate.source in ("title", "prior")
+                  and UNSURE[0] <= c.estimate.p_all <= UNSURE[1]]
+        for c in unsure[:self.conf.max_probes]:
+            row = self.store.torrent_get(c.key)
+            cached = row.get("probe") if row else None
+            streams = None
+            if isinstance(cached, dict):
+                streams = tiers.Streams(audio=cached.get("audio", []), subs=cached.get("subs", []))
+            else:
+                try:
+                    streams = self.downloads.probe_header(c, title)
+                except Exception as e:  # noqa: BLE001
+                    log.info("probe of %s: %s", c.raw.get("title"), e)
+            if streams is not None:
+                out[c.key] = streams
+        return out
+
+    # ---- starting
+    def grab(self, search_id: int) -> dict | None:
+        """Start the next untried candidate of a stored search. Returns {downloadId, episodeIds}, or
+        None: nothing to start (queue used up or `max_attempts` tried: outcome 'exhausted'), or a dry
+        run (outcome 'dry-run'). A candidate whose start fails counts as tried."""
+        s = self.store.get("searches", search_id)
+        if s is None:
+            raise LookupError(f"no search {search_id}")
+        d = s["decision"] or {}
+        queue = d.get("queue") or []
+        if not queue:
+            return None
+        title = self.store.get("titles", s["title_id"])
+        tried = d.setdefault("tried", [])
+        for entry in queue:
+            if entry["key"] in tried:
+                continue
+            if len(tried) >= self.conf.max_attempts:
+                break
+            tried.append(entry["key"])
+            try:
+                did = self.downloads.start(title, entry["episodeIds"], _rebuild(entry), d.get("purpose", "missing"),
+                                           search_id)
+            except Exception as e:  # noqa: BLE001
+                if is_dry_run(e):
+                    self.store.update("searches", search_id, {"decision": d, "outcome": "dry-run"})
+                    return None
+                log.warning("start %s: %s", entry["raw"].get("title"), e)
+                continue
+            self.store.update("searches", search_id, {"decision": d, "outcome": "downloading"})
+            return {"downloadId": did, "episodeIds": entry["episodeIds"]}
+        self.store.update("searches", search_id, {"decision": d, "outcome": "exhausted"})
+        return None
+
+
+def _count_rejected(ranked: list[Candidate]) -> dict[str, int]:
+    out: dict[str, int] = {}
+    for c in ranked:
+        if c.rejected:
+            out[c.rejected] = out.get(c.rejected, 0) + 1
+    return out
+
+
+def _single(c: Candidate) -> bool:
+    return bool(c.release.episodes)
+
+
+def _prefer_pack(viable: list[Candidate], missing_ids: list[int]) -> Candidate:
+    """The top candidate, except when a season's several episodes are missing: then a season pack
+    wins as soon as its expected tier is as good as the best single episode's (rounded as the
+    ranking does), because one download then fills all of them. A worse pack is not worth it.
+    With one episode missing, a single that is as good as the top candidate wins over a pack."""
+    best = viable[0]
+    packs = [c for c in viable if c.release.pack]
+    singles = [c for c in viable if _single(c)]
+    if not packs or not singles:
+        return best
+    tie = round(packs[0].estimate.expected_tier, 1) <= round(singles[0].estimate.expected_tier, 1)
+    if len(missing_ids) >= 2:
+        return packs[0] if tie else best
+    # one episode missing: the single is as good for a fraction of the download
+    return singles[0] if round(singles[0].estimate.expected_tier, 1) <= round(best.estimate.expected_tier, 1) else best
+
+
+def _covered(c: Candidate, target: Target, ep_row: dict | None, pack_ids: list[int], purpose: str) -> list[int]:
+    if target.kind == "movie":
+        return []
+    if c.release.pack and purpose == "missing":
+        return list(pack_ids)  # the pack fills every missing episode of the season
+    return [ep_row["id"]] if ep_row else []
+
+
+def _rebuild(entry: dict) -> Candidate:
+    c = Candidate(entry["raw"], parse(entry["raw"].get("title") or ""))
+    e = entry["estimate"]
+    c.estimate = est.Estimate(e["p"], e["expectedTier"], e["likelyTier"], e["pAll"], e["source"], e.get("evidence") or {})
+    c.files = entry.get("files")
+    return c

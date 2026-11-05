@@ -1,0 +1,28 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/Jellyboost/Services/Languages",
+    "headers": {
+      "X-Jellyboost-Service": "jellyboost-grab",
+      "X-Jellyboost-Token": "<token>"
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "household": [
+        "fr",
+        "en"
+      ],
+      "users": [
+        {
+          "metadataLanguage": "fr",
+          "understood": [
+            "fr",
+            "en"
+          ]
+        }
+      ]
+    }
+  }
+}

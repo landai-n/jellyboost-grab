@@ -1,0 +1,117 @@
+# jellyboost-grab
+
+A service that finds, downloads, checks and imports the releases that serve the household's languages best, for Jellyboost. It replaces Sonarr and Radarr (see [DESIGN.md](DESIGN.md); the module contract is [BUILD.md](BUILD.md)). Jellyboost asks it for titles over its HTTP API; it reads the library from Jellyboost, searches through Prowlarr, downloads with Deluge, measures the result with ffprobe, imports it in the layout Jellyfin already uses, and keeps upgrading files until they reach tier 1.
+
+Python, standard library only, one container (plus ffmpeg for ffprobe). The repository also holds `align/`, the alignment worker (`jellyboost-align`: ffsubsync, alass, mkvmerge), a separate image with no network.
+
+- **Library:** Jellyboost's service endpoints, measured with ffprobe. A rescan every 6 hours.
+- **Metadata:** TMDB, with the key Jellyboost gives. **Search:** Prowlarr. **Downloads:** Deluge (label `jellyboost-grab`).
+- **Safe by default:** with `JBG_DRY_RUN=1` it searches, reads NFOs, probes and plans, but adds no full download and copies or deletes nothing in the library. The replaced file of an upgrade is kept 30 days in `.jellyboost-grab/undo`.
+- **No secrets of Jellyfin:** it holds no Jellyfin API key, only its own token.
+
+## How Jellyboost discovers it
+
+CONTRACT.md is the source of truth for both directions. In short:
+
+1. grab mounts its own folder of the `jellyboost-services` volume at `/jellyboost-services/jellyboost-grab` and writes `service.json` there at start (atomically, mode 600): `{name, url, token, version}`. The token is created once and kept in the data volume (`/data/token`); `url` is `JBG_ADVERTISE_URL`.
+2. Jellyboost reads every `*/service.json` every 30 seconds, calls grab with `Authorization: Bearer <token>`, and accepts the same token, in `X-Jellyboost-Token`, on its `/Jellyboost/Services/*` endpoints.
+3. Until Jellyboost answers `Ping` with that token, `/health` reports `"jellyboost": "waiting"`, the scheduler doesn't start, and grab retries every 30 seconds. The API answers meanwhile.
+
+## Configuration
+
+Settings are `JBG_*` environment variables (all in `service/jellyboost_grab/config.py`). The ones that matter:
+
+| Variable | Default | |
+| --- | --- | --- |
+| `JBG_LISTEN` | `0.0.0.0:7980` | Inside the container. Publish the port on `127.0.0.1` only: the bridge network and the port mapping are the isolation. |
+| `JBG_ADVERTISE_URL` | `http://127.0.0.1:7980` | Where Jellyboost reaches grab (written to `service.json`). |
+| `JBG_SERVICES_DIR` | `/jellyboost-services/jellyboost-grab` | Where `service.json` goes. |
+| `JBG_JELLYBOOST_URL` | `http://host.docker.internal:8096` | |
+| `JBG_PROWLARR_URL` | `http://host.docker.internal:9696` | Its key is read from `JBG_PROWLARR_CONFIG_XML` (`/config/prowlarr.xml`, read-only). |
+| `JBG_DELUGE_URL` | `http://host.docker.internal:8112` | Web UI. Password in `JBG_DELUGE_PASSWORD_FILE` (`/config/deluge.password`). |
+| `JBG_LIBRARY`, `JBG_LIBRARY_JELLYFIN` | `/media`, `/media` | The library as grab and as Jellyfin see it. Both are `/media`: the container mounts the library at the path Jellyfin uses. |
+| `JBG_DOWNLOADS_LOCAL`, `JBG_DOWNLOADS_DELUGE` | `/downloads/jellyboost-grab` | The downloads as grab and as Deluge see them. Created (with `probe/` and `nfo/`) by grab. |
+| `JBG_DB`, `JBG_TOKEN_FILE` | `/data/grab.db`, `/data/token` | The data volume. |
+| `JBG_TMDB_KEY` | empty | Optional override. Normally the key comes from Jellyboost (`GET /Jellyboost/Services/Tmdb`), is cached, and is fetched again daily or when TMDB answers 401. |
+| `JBG_DRY_RUN` | `0` | `1`: search, plan, download nothing. |
+| `JBG_IMPORT_ROOT` | empty | Imports go there instead of the library (rollout test). |
+| `JBG_TICK`, `JBG_LIBRARY_HOURS`, `JBG_MAX_DOWNLOADS`, `JBG_SEARCH_GAP`, `JBG_UNDO_DAYS`, `JBG_FOLLOW_RETURNING` | see `config.py` | |
+
+Mounts: the library at `/media` (rw), the host's `/mnt/downloads` at `/downloads` (rw), Prowlarr's `config.xml` at `/config/prowlarr.xml` (ro), the Deluge password file at `/config/deluge.password` (ro), grab's own folder of the services volume, and a data volume at `/data`. The image runs as `1001:1002`, the owner of the library and of Deluge's files. `/mnt/downloads` must let that user create `jellyboost-grab` in it (or create the folder once, owned by 1001:1002).
+
+## The one manual secret
+
+Deluge's web password, in a file mounted read-only at `/config/deluge.password`. We don't change Deluge's configuration. Without it grab runs **degraded**: searches and plans only (it behaves as a dry run, reads no NFOs and probes nothing through Deluge), and `/health` says so: `"degraded": ["deluge-password"]`.
+
+## Development
+
+Standard library only; Python 3.12 or later.
+
+```bash
+python3 -m unittest discover -s test          # grab, including the contract tests
+docker build -t jellyboost-grab .
+docker build -t jellyboost-align align
+docker run --rm --entrypoint python3 jellyboost-align -m unittest discover -s /opt/arr-align/test   # align's tests need its image
+```
+
+Tests use fakes and need no network. Modules import only each other: `tiers.py` and `deluge.py` are copies from arr-releases (2026-11-05), and nothing imports `arr_releases`.
+
+## Release
+
+Set `__version__` in `service/jellyboost_grab/__init__.py`, commit, then tag `vX.Y.Z` with the same version. CI tests, builds and pushes `ghcr.io/landai-n/jellyboost-grab:X.Y.Z` and `ghcr.io/landai-n/jellyboost-align:X.Y.Z` (it refuses a tag that differs from `__version__`). The stack is deployed from the environment repository, not from here. Jellyboost's `grab.ref` pins the version.
+
+## The contract
+
+[CONTRACT.md](CONTRACT.md) says what grab and Jellyboost expect of each other. The examples in `contract/` are its source of truth, for both sides:
+
+- `grab-<name>.json`: `{"request": {...}, "response": {"status": n, "body": ...}}`, one per call of the API in BUILD.md section D (plus two errors). `test/test_contract.py` runs the real `Api` with fakes and checks each response has the fixture's shape: the same keys and JSON types, recursively; a list's elements match some element of the fixture's list; a null on either side matches any type; a fixture value `"*"` matches anything; other values may differ.
+- `jellyboost-<name>.json`: the service endpoints of CONTRACT.md section 3. The test sends the client's requests to a local server that answers with these fixtures, and checks `jellyboost.py` parses them.
+
+`python3 test/test_contract.py --write` regenerates the `grab-*` fixtures. A breaking change to a fixture bumps the major version.
+
+## API
+
+JSON over HTTP, `Authorization: Bearer <token>` on every call except `/health`. The token is created on first start:
+
+```bash
+TOKEN=$(docker exec jellyboost-grab cat /data/token)   # the same token as in service.json
+curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:7980/titles?kind=movie
+```
+
+Errors are `{"error": "..."}` with 400, 401, 404, 405, 409 (500 for a bug).
+
+| Call | Body / query | Returns |
+| --- | --- | --- |
+| `GET /health` | | `{ok, jellyboost, prowlarr, deluge, titles, files, downloadsActive, dryRun, degraded}` |
+| `GET /titles` | `kind`, `tmdb`, `wanted` | `[TitleSummary]` |
+| `GET /titles/{id}` | | `Title`: summary, `episodes`, `seasons`, `downloads`, `schedule` |
+| `POST /titles` | `{kind, tmdbId, seasons?, follow?, requestedBy?}` | `Title`; creates or updates, marks wanted, searches now |
+| `PATCH /titles/{id}` | `{wanted?, follow?, seasons?: {"1": true}, episodes?: {"<id>": false}}` | `Title`. `wanted` on a series applies to all its episodes; `follow` only to new episodes |
+| `POST /titles/{id}/search` | `{season?, episode?, download?}` | `Search`; synchronous; `download` also starts the pick (never in dry run) |
+| `GET /searches/{id}`, `GET /searches?titleId=` | | `Search` / `[SearchSummary]` |
+| `GET /titles/{id}/files` | | `[FileSummary]`, current and replaced |
+| `DELETE /files/{id}` | `?keep=1` only forgets it | deletes the file and its subtitle sidecars, item unwanted (409 in dry run unless `keep=1`) |
+| `POST /files/{id}/restore` | | puts a replaced file back from undo |
+| `POST /titles/{id}/rescan` | | re-measures the title's files from disk |
+| `POST /lookup` | `{paths: [Jellyfin paths]}` | `[{path, titleId, episodeId, fileId, tier, tierLabel, streams, covers}]` |
+| `GET /downloads` | `state=active\|all`, `titleId` | `[Download]` |
+| `DELETE /downloads/{id}` | `?blocklist=1` | removes it |
+| `GET /events` | `after`, `limit` | `[Event]` |
+| `GET /reliability` | `kind=group\|indexer` | `{key: counts}` |
+| `GET /priors` | `group` | per group and class: `n` and feature rates |
+
+## CLI
+
+The CLI runs inside the container, with the same settings as the service:
+
+```bash
+docker exec jellyboost-grab python -m jellyboost_grab status
+docker exec jellyboost-grab python -m jellyboost_grab sync
+docker exec jellyboost-grab python -m jellyboost_grab search 12            # a movie, or a series
+docker exec jellyboost-grab python -m jellyboost_grab search 34 1 2        # season 1 episode 2
+docker exec jellyboost-grab python -m jellyboost_grab request series 1399 1 2   # TMDB id, seasons
+docker exec jellyboost-grab python -m jellyboost_grab request movie 603
+docker logs -f jellyboost-grab
+```
+
+`search` prints the decision and downloads nothing.

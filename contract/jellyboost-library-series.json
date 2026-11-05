@@ -1,0 +1,32 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/Jellyboost/Services/Library?kind=series&startIndex=0&limit=500",
+    "headers": {
+      "X-Jellyboost-Service": "jellyboost-grab",
+      "X-Jellyboost-Token": "<token>"
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "items": [
+        {
+          "id": "5d1e",
+          "kind": "series",
+          "name": "Game of Thrones",
+          "originalTitle": "Game of Thrones",
+          "year": 2011,
+          "path": "/media/series/Game of Thrones",
+          "tmdbId": 1399,
+          "imdbId": "tt0944947",
+          "tvdbId": "121361",
+          "seriesId": null,
+          "season": null,
+          "episode": null
+        }
+      ],
+      "total": 1
+    }
+  }
+}

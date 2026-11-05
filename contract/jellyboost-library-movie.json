@@ -1,0 +1,32 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/Jellyboost/Services/Library?kind=movie&startIndex=0&limit=500",
+    "headers": {
+      "X-Jellyboost-Service": "jellyboost-grab",
+      "X-Jellyboost-Token": "<token>"
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "items": [
+        {
+          "id": "a1b2c3",
+          "kind": "movie",
+          "name": "The Matrix",
+          "originalTitle": "The Matrix",
+          "year": 1999,
+          "path": "/media/movies/The Matrix (1999)/The.Matrix.1999.MULTi.1080p.BluRay-GRP.mkv",
+          "tmdbId": 603,
+          "imdbId": "tt0133093",
+          "tvdbId": null,
+          "seriesId": null,
+          "season": null,
+          "episode": null
+        }
+      ],
+      "total": 1
+    }
+  }
+}

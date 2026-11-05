@@ -1,0 +1,17 @@
+{
+  "request": {
+    "method": "DELETE",
+    "path": "/files/2",
+    "auth": "bearer"
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "id": 2,
+      "state": "deleted",
+      "removed": [
+        "/media/.undo/Alpha.2020.720p.mkv"
+      ]
+    }
+  }
+}

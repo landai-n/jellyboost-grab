@@ -1,0 +1,32 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/Jellyboost/Services/Library?kind=episode&seriesId=5d1e&startIndex=0&limit=500",
+    "headers": {
+      "X-Jellyboost-Service": "jellyboost-grab",
+      "X-Jellyboost-Token": "<token>"
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "items": [
+        {
+          "id": "e7f0",
+          "kind": "episode",
+          "name": "The Kingsroad",
+          "originalTitle": null,
+          "year": 2011,
+          "path": "/media/series/Game of Thrones/Season 1/Game.of.Thrones.S01E02.MULTi.1080p.mkv",
+          "tmdbId": null,
+          "imdbId": null,
+          "tvdbId": "3254641",
+          "seriesId": "5d1e",
+          "season": 1,
+          "episode": 2
+        }
+      ],
+      "total": 1
+    }
+  }
+}

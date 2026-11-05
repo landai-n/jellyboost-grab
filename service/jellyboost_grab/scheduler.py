@@ -1,0 +1,296 @@
+"""When to search, what to start, and how to back off. `tick()` is the whole loop body.
+
+An item is a movie (-1, -1 in `schedule`) or one episode. It is due when it is wanted and has no
+file (an unaired episode or an unreleased movie is not), or its current file is below tier 1,
+and its `next_at` has passed. Each search moves `next_at` along the backoff ladder."""
+from __future__ import annotations
+
+import logging
+import threading
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+
+from .search import aired, parse_time, utcnow
+from .store import MOVIE
+
+log = logging.getLogger("jellyboost-grab.scheduler")
+
+BACKOFF = [timedelta(hours=1), timedelta(hours=6), timedelta(days=1), timedelta(days=7)]
+NOTHING_BETTER = timedelta(days=30)
+RUNNING = ("downloading", "completed", "importing")        # count against max_downloads
+ACTIVE = ("queued", *RUNNING)                               # an item with one of these is left alone
+RETRY = ("rejected", "failed")                              # these lead to the next candidate
+SEARCHES_PER_TICK = 10                                      # Prowlarr is slow (search_gap between queries)
+RETRY_WINDOW = timedelta(days=2)
+
+
+@dataclass
+class Item:
+    title_id: int
+    season: int
+    episode: int
+    episode_id: int | None
+    reason: str                  # missing | upgrade
+
+    @property
+    def key(self) -> tuple[int, int, int]:
+        return (self.title_id, self.season, self.episode)
+
+
+class Scheduler:
+    def __init__(self, conf, store, searcher, downloads, importer, library, tmdb=None, clock=None):
+        self.conf, self.store, self.searcher = conf, store, searcher
+        self.downloads, self.importer, self.library, self.tmdb = downloads, importer, library, tmdb
+        self._clock = clock or utcnow
+        self._lock = threading.Lock()
+        self._last_sync = self._last_purge = self._clock()  # __main__ runs the first sync itself
+
+    def _now(self) -> datetime:
+        return self._clock()
+
+    def _iso(self, t: datetime) -> str:
+        return t.isoformat(timespec="seconds")
+
+    # ---- the loop
+    def tick(self) -> dict:
+        """One round; never raises. Returns what it did, for logs."""
+        done = {"started": 0, "retried": 0, "imported": 0, "searched": 0}
+        if not self._lock.acquire(blocking=False):
+            return done
+        try:
+            self._step("poll", self.downloads.poll)
+            self._step("watchdog", self.downloads.watch)
+            self._step("import", lambda: self._import_completed(done))
+            self._step("retry", lambda: self._retry_dead(done))
+            self._step("due", lambda: self._start_due(done))
+            self._step("housekeeping", self._housekeeping)
+        finally:
+            self._lock.release()
+        return done
+
+    def _step(self, name: str, fn) -> None:
+        try:
+            fn()
+        except Exception:  # noqa: BLE001 - a tick must never die
+            log.exception("tick: %s failed", name)
+
+    # ---- imports
+    def _import_completed(self, done: dict) -> None:
+        for d in self.store.q("SELECT id, title_id, episode_ids FROM downloads WHERE state='completed' ORDER BY id"):
+            try:
+                self.importer.run(d["id"])
+            except Exception as e:  # noqa: BLE001
+                log.exception("import of download %s failed", d["id"])
+                self.store.update("downloads", d["id"], {"state": "failed", "error": f"import: {e}"})
+                self.store.event("failed", d["title_id"], download_id=d["id"], error=str(e))
+                continue
+            after = self.store.get("downloads", d["id"])
+            if after and after["state"] == "imported":
+                done["imported"] += 1
+                self._after_import(after)
+
+    def _after_import(self, d: dict) -> None:
+        """Imported: done, unless the file is still below tier 1, then an upgrade search is due now."""
+        for item_row in self._items_of(d):
+            tid, season, episode, ep_id = item_row
+            f = self.store.current_file(tid, ep_id)
+            low = bool(f and f.get("tier") is not None and f["tier"] > 1)
+            self._set(tid, season, episode, self._now() if low else self._now() + NOTHING_BETTER, 0, "imported")
+
+    # ---- after a rejected or stalled download: the next candidate of the same search
+    def _retry_dead(self, done: dict) -> None:
+        since = self._iso(self._now() - RETRY_WINDOW)
+        rows = self.store.q(
+            "SELECT * FROM downloads d WHERE d.search_id IS NOT NULL AND d.purpose != 'donor' AND d.added_at >= ?"
+            " AND (d.state IN ('rejected','failed') OR (d.state='removed' AND d.error IS NOT NULL AND d.error != ''))"
+            " AND NOT EXISTS (SELECT 1 FROM kv WHERE key='retry:' || d.id) ORDER BY d.id", (since,))
+        for d in rows:
+            if self._running() >= self.conf.max_downloads:
+                return
+            self.store.kv_put(f"retry:{d['id']}", 1)
+            items = self._items_of(d)
+            if not self._still_needed(items):
+                continue
+            got = self.searcher.grab(d["search_id"])
+            if got:
+                done["retried"] += 1
+                self._started(self._items_of({"title_id": d["title_id"], "episode_ids": got["episodeIds"]}), "downloading")
+            else:
+                s = self.store.get("searches", d["search_id"])
+                self._backoff(items, s["outcome"] if s else "exhausted")
+
+    def _still_needed(self, items: list[tuple]) -> bool:
+        for tid, _s, _e, ep_id in items:
+            f = self.store.current_file(tid, ep_id)
+            if f is None or (f.get("tier") or 0) > 1:
+                return True
+        return False
+
+    # ---- due items
+    def _eligible(self) -> list[Item]:
+        now = self._now()
+        out: list[Item] = []
+        for t in self.store.q(
+                "SELECT t.id, t.wanted, t.release_date, f.id fid, f.tier ftier FROM titles t"
+                " LEFT JOIN files f ON f.title_id=t.id AND f.episode_id IS NULL AND f.state='current'"
+                " WHERE t.kind='movie'"):
+            if t["fid"] is None:
+                rel = parse_time(t["release_date"])
+                if t["wanted"] and (rel is None or rel <= now):
+                    out.append(Item(t["id"], MOVIE, MOVIE, None, "missing"))
+            elif t["ftier"] is not None and t["ftier"] > 1:
+                out.append(Item(t["id"], MOVIE, MOVIE, None, "upgrade"))
+        for e in self.store.q(
+                "SELECT e.id, e.title_id, e.season, e.episode, e.wanted, e.air_date, COUNT(f.id) nfiles, MIN(f.tier) ftier"
+                " FROM episodes e JOIN titles t ON t.id=e.title_id"
+                " LEFT JOIN files f ON f.episode_id=e.id AND f.state='current'"
+                " WHERE t.kind='series' GROUP BY e.id"):
+            if e["nfiles"] == 0:
+                if e["wanted"] and aired(e["air_date"], now):
+                    out.append(Item(e["title_id"], e["season"], e["episode"], e["id"], "missing"))
+            elif e["ftier"] is not None and e["ftier"] > 1:
+                out.append(Item(e["title_id"], e["season"], e["episode"], e["id"], "upgrade"))
+        return out
+
+    def due(self) -> list[Item]:
+        """Eligible items whose next_at has passed (items never scheduled get a row due now)."""
+        now = self._now()
+        rows = {(r["title_id"], r["season"], r["episode"]): r for r in self.store.q("SELECT * FROM schedule")}
+        due = []
+        for it in self._eligible():
+            row = rows.get(it.key)
+            if row is None:
+                self._set(*it.key, now, 0, None)
+                due.append((now, it))
+            elif (parse_time(row["next_at"]) or now) <= now:
+                due.append((parse_time(row["next_at"]) or now, it))
+        due.sort(key=lambda p: (p[1].reason != "missing", p[0]))
+        return [it for _, it in due]
+
+    def _active_items(self) -> set[tuple[int, int | None]]:
+        out = set()
+        for d in self.store.q(f"SELECT title_id, episode_ids FROM downloads WHERE state IN ({_in(ACTIVE)})"):
+            ids = d["episode_ids"] or []
+            out.update((d["title_id"], i) for i in ids) if ids else out.add((d["title_id"], None))
+        return out
+
+    def _running(self) -> int:
+        return self.store.one(f"SELECT COUNT(*) n FROM downloads WHERE state IN ({_in(RUNNING)})")["n"]
+
+    def _start_due(self, done: dict) -> None:
+        active = self._active_items()
+        searches = 0
+        for it in self.due():
+            if self._running() >= self.conf.max_downloads or searches >= SEARCHES_PER_TICK:
+                break
+            if (it.title_id, it.episode_id) in active:
+                continue
+            searches += 1
+            try:
+                self._search_item(it, active, done)
+            except Exception:  # noqa: BLE001 - the next item still gets its turn
+                log.exception("item %s failed", it.key)
+                self._backoff([(it.title_id, it.season, it.episode, it.episode_id)], "error")
+
+    def _search_item(self, it: Item, active: set, done: dict) -> None:
+        s = self.searcher.decide(it.title_id, None if it.season == MOVIE else it.season,
+                                 None if it.episode == MOVIE else it.episode, reason=it.reason, reuse=True)
+        done["searched"] += 1
+        own = [(it.title_id, it.season, it.episode, it.episode_id)]
+        outcome = s["outcome"]
+        if outcome == "picked":
+            got = self.searcher.grab(s["id"])
+            if got:
+                done["started"] += 1
+                covered = self._items_of({"title_id": it.title_id, "episode_ids": got["episodeIds"]}) or own
+                active.update((tid, ep) for tid, _s, _e, ep in covered)
+                self._started(covered, "downloading")
+                return
+            outcome = self.store.get("searches", s["id"])["outcome"]  # dry-run or exhausted
+        if outcome == "nothing-better":
+            self._set(*it.key, self._now() + NOTHING_BETTER, 0, outcome)
+        else:
+            self._backoff(own, outcome)
+
+    # ---- the schedule table
+    def _items_of(self, d: dict) -> list[tuple[int, int, int, int | None]]:
+        """(title_id, season, episode, episode_id) of what a download covers."""
+        ids = d.get("episode_ids") or []
+        if not ids:
+            return [(d["title_id"], MOVIE, MOVIE, None)]
+        rows = self.store.q(f"SELECT id, season, episode FROM episodes WHERE id IN ({_in(ids)})", tuple(ids))
+        return [(d["title_id"], r["season"], r["episode"], r["id"]) for r in rows]
+
+    def _set(self, title_id: int, season: int, episode: int, next_at: datetime, attempts: int, outcome: str | None) -> None:
+        self.store.x(
+            "INSERT INTO schedule(title_id,season,episode,next_at,attempts,last_at,last_outcome) VALUES(?,?,?,?,?,?,?)"
+            " ON CONFLICT(title_id,season,episode) DO UPDATE SET next_at=excluded.next_at, attempts=excluded.attempts,"
+            " last_at=excluded.last_at, last_outcome=excluded.last_outcome",
+            (title_id, season, episode, self._iso(next_at), attempts, self._iso(self._now()), outcome))
+
+    def _backoff(self, items: list[tuple], outcome: str) -> None:
+        """The ladder: 1 h after the first miss, then 6 h, 1 day, 7 days."""
+        for tid, season, episode, _ep in items:
+            row = self.store.one("SELECT attempts FROM schedule WHERE title_id=? AND season=? AND episode=?",
+                                 (tid, season, episode))
+            n = row["attempts"] if row else 0
+            self._set(tid, season, episode, self._now() + BACKOFF[min(n, len(BACKOFF) - 1)], n + 1, outcome)
+
+    def _started(self, items: list[tuple], outcome: str) -> None:
+        """A download is running: look again after the first backoff step if it comes to nothing."""
+        for tid, season, episode, _ep in items:
+            row = self.store.one("SELECT attempts FROM schedule WHERE title_id=? AND season=? AND episode=?",
+                                 (tid, season, episode))
+            self._set(tid, season, episode, self._now() + BACKOFF[0], (row["attempts"] if row else 0), outcome)
+
+    # ---- housekeeping
+    def _housekeeping(self) -> None:
+        now = self._now()
+        if now - self._last_sync >= timedelta(hours=self.conf.library_hours):
+            self._last_sync = now
+            self._step("library sync", self.library.sync)
+        if now - self._last_purge >= timedelta(days=1):
+            self._last_purge = now
+            self._step("undo purge", self.importer.purge_undo)
+
+    # ---- requests
+    def request(self, kind: str, tmdb_id: int, seasons: list[int] | None = None, requested_by: str | None = None) -> dict:
+        """Create or update a title from TMDB, mark it (and the asked seasons, None = all) wanted, and
+        schedule a search now."""
+        if self.tmdb is None:
+            raise RuntimeError("no TMDB client")
+        kind = {"tv": "series", "show": "series"}.get(kind, kind)
+        if kind not in ("movie", "series"):
+            raise ValueError(f"unknown kind {kind!r}")
+        data = self.tmdb.movie(tmdb_id) if kind == "movie" else self.tmdb.tv(tmdb_id)
+        now = self._now()
+        row = {"kind": kind, "tmdb_id": tmdb_id, "imdb_id": data.get("imdb_id"), "name": data["name"],
+               "original_name": data.get("original_name"), "original_language": data.get("original_language"),
+               "year": data.get("year"), "names": data.get("names") or [data["name"]], "status": data.get("status"),
+               "release_date": data.get("release_date") if kind == "movie" else None, "runtime": data.get("runtime"), "wanted": 1,
+               "refreshed_at": self._iso(now)}
+        old = self.store.title_by_tmdb(kind, tmdb_id)
+        if requested_by:
+            row["requested_by"] = requested_by
+        if old is None:
+            row["source"] = "request"
+        title_id = self.store.upsert_title(row)
+        wanted_seasons = None if seasons is None else {int(s) for s in seasons}
+        if kind == "movie":
+            self._set(title_id, MOVIE, MOVIE, now, 0, "requested")
+        else:
+            for sea in data.get("seasons") or []:
+                asked = wanted_seasons is None or sea["season"] in wanted_seasons
+                for ep in sea.get("episodes") or []:
+                    fields = {"name": ep.get("name"), "air_date": ep.get("air_date")}
+                    if asked:
+                        fields["wanted"] = 1
+                    self.store.upsert_episode(title_id, sea["season"], ep["episode"], fields)
+                    if asked:
+                        self._set(title_id, sea["season"], ep["episode"], now, 0, "requested")
+        self.store.event("requested", title_id, type=kind, tmdbId=tmdb_id, seasons=seasons, requestedBy=requested_by)
+        return self.store.get("titles", title_id)
+
+
+def _in(values) -> str:
+    return ",".join("?" if isinstance(v, int) else f"'{v}'" for v in values)

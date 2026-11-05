@@ -1,0 +1,19 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/Jellyboost/Services/Scan",
+    "headers": {
+      "X-Jellyboost-Service": "jellyboost-grab",
+      "X-Jellyboost-Token": "<token>"
+    },
+    "body": {
+      "paths": [
+        "/media/series/Beta/Season 1"
+      ]
+    }
+  },
+  "response": {
+    "status": 204,
+    "body": null
+  }
+}

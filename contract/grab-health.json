@@ -1,0 +1,21 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/health",
+    "auth": "none"
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "ok": true,
+      "jellyboost": "ok",
+      "prowlarr": true,
+      "deluge": true,
+      "titles": 2,
+      "files": 2,
+      "downloadsActive": 1,
+      "dryRun": false,
+      "degraded": []
+    }
+  }
+}

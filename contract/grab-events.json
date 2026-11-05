@@ -1,0 +1,37 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/events?after=0&limit=50",
+    "auth": "bearer"
+  },
+  "response": {
+    "status": 200,
+    "body": [
+      {
+        "id": 1,
+        "at": "2026-11-05T09:16:57+00:00",
+        "kind": "searched",
+        "titleId": 2,
+        "episodeId": 2,
+        "downloadId": null,
+        "data": {
+          "outcome": "picked",
+          "searchId": 1,
+          "reason": "manual",
+          "pick": "Beta.S01.MULTi.1080p.WEB.EAC3.5.1.AV1-BYOR"
+        }
+      },
+      {
+        "id": 2,
+        "at": "2026-11-05T09:16:57+00:00",
+        "kind": "searched",
+        "titleId": 2,
+        "episodeId": 2,
+        "downloadId": null,
+        "data": {
+          "outcome": "picked"
+        }
+      }
+    ]
+  }
+}

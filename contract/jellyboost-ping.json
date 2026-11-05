@@ -1,0 +1,17 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/Jellyboost/Services/Ping",
+    "headers": {
+      "X-Jellyboost-Service": "jellyboost-grab",
+      "X-Jellyboost-Token": "<token>"
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "name": "jellyboost-grab",
+      "jellyboostVersion": "10.11.11-jb.1"
+    }
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/Jellyboost/Services/Library?kind=movie&startIndex=0&limit=500",
+    "headers": {
+      "X-Jellyboost-Service": "jellyboost-grab",
+      "X-Jellyboost-Token": "<wrong token>"
+    }
+  },
+  "response": {
+    "status": 401,
+    "body": {
+      "error": "missing or wrong token"
+    }
+  }
+}

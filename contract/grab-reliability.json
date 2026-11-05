@@ -1,0 +1,21 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/reliability?kind=group",
+    "auth": "bearer"
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "group:byor": {
+        "grabbed": 2,
+        "imported": 1,
+        "failed": 0,
+        "blocklisted": 0,
+        "stalled": 0,
+        "honest": 0,
+        "overpromised": 0
+      }
+    }
+  }
+}

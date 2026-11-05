@@ -1,0 +1,439 @@
+import base64
+import json
+import os
+import sys
+import tempfile
+import unittest
+
+HERE = os.path.dirname(__file__)
+sys.path.insert(0, os.path.join(HERE, "..", "service"))
+
+from jellyboost_grab import tiers  # noqa: E402
+from jellyboost_grab.deluge import ClientError  # noqa: E402
+from jellyboost_grab import choose, downloads  # noqa: E402
+from jellyboost_grab.config import Conf  # noqa: E402
+from jellyboost_grab.release import parse  # noqa: E402
+from jellyboost_grab.store import Store  # noqa: E402
+
+GB = 1024 ** 3
+
+
+def bencode(v) -> bytes:
+    if isinstance(v, int):
+        return b"i%de" % v
+    if isinstance(v, str):
+        v = v.encode()
+    if isinstance(v, bytes):
+        return b"%d:%s" % (len(v), v)
+    if isinstance(v, list):
+        return b"l" + b"".join(bencode(x) for x in v) + b"e"
+    return b"d" + b"".join(bencode(k) + bencode(v[k]) for k in sorted(v)) + b"e"
+
+
+def torrent(name: str, files: list[tuple[str, int]]) -> bytes:
+    return bencode({"info": {"name": name, "piece length": 16384,
+                             "files": [{"length": n, "path": p.split("/")} for p, n in files]}})
+
+
+class FakeDeluge:
+    def __init__(self):
+        self.calls, self.removed, self.status, self.live = [], [], {}, {}
+        self.tid, self.is_connected, self.labels = "abc123", True, []
+
+    def call(self, method, *params):
+        self.calls.append((method, params))
+        if method in ("core.add_torrent_file", "core.add_torrent_magnet"):
+            return self.tid
+        if method == "web.get_torrent_status":
+            st = self.status[params[0]]
+            return st(self) if callable(st) else st
+        return None
+
+    def of(self, method):
+        return [p for m, p in self.calls if m == method]
+
+    def torrents(self):
+        if not self.is_connected:
+            raise ClientError("down")
+        return self.live
+
+    def connected(self):
+        return self.is_connected
+
+    def ensure_label(self, label):
+        self.labels.append(label)
+
+    def remove(self, tid, with_data):
+        self.removed.append((tid, with_data))
+
+
+def cand(title, raw=None, **kw):
+    raw = {"title": title, "indexer": "idx", "size": 2 * GB, "infoHash": "abc123", **(raw or {})}
+    return choose.Candidate(raw, parse(title), **kw)
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.conf = Conf(db=":memory:", downloads_deluge="/dl", downloads_local=self.tmp.name, grace=10, stall_min=100,
+                         slow_window=100, slow_rate=1000, tick=1)
+        self.store = Store(":memory:")
+        self.addCleanup(self.store.c.close)
+        self.deluge = FakeDeluge()
+        self.now = 1000.0
+        self.torrent = None
+        self.dl = downloads.Downloads(self.conf, self.store, self.deluge, fetch=lambda raw: self.torrent,
+                                      clock=lambda: self.now, sleep=self._sleep)
+        self.movie = self.store.get("titles", self.store.upsert_title(
+            {"kind": "movie", "tmdb_id": 1, "name": "Movie", "year": 2020, "original_language": "swedish"}))
+        self.series = self.store.get("titles", self.store.upsert_title(
+            {"kind": "series", "tmdb_id": 2, "name": "Show", "original_language": "english"}))
+        self.eps = {n: self.store.upsert_episode(self.series["id"], 1, n, {"wanted": 1}) for n in (1, 2, 3)}
+
+    def _sleep(self, s):
+        self.now += s
+
+    def start_movie(self):
+        self.torrent = torrent("Movie.2020.1080p.WEB-GRP", [("Movie.2020.1080p.WEB-GRP.mkv", 900), ("Movie.nfo", 10),
+                                                            ("Sample/sample.mkv", 50), ("Subs/English.srt", 5)])
+        return self.dl.start(self.movie, [], cand("Movie.2020.1080p.WEB-GRP"), "missing", 7)
+
+
+class Start(Base):
+    def test_movie_selects_main_video_and_subs(self):
+        did = self.start_movie()
+        (_, (name, b64, opts)), = [(0, p) for p in self.deluge.of("core.add_torrent_file")]
+        self.assertEqual(opts["file_priorities"], [1, 0, 0, 1])
+        self.assertEqual(opts["download_location"], "/dl")
+        self.assertEqual(self.deluge.labels, ["jellyboost-grab"])
+        row = self.store.get("downloads", did)
+        self.assertEqual((row["state"], row["info_hash"], row["grp"], row["size"], row["search_id"]),
+                         ("downloading", "abc123", "GRP", 905, 7))
+        self.assertEqual(self.store.reliability("group")["group:grp"]["grabbed"], 1)
+        self.assertEqual(self.store.reliability("indexer")["indexer:idx"]["grabbed"], 1)
+        self.assertEqual(self.store.events()[-1]["kind"], "grabbed")
+
+    def test_pack_selects_wanted_episodes(self):
+        self.torrent = torrent("Show.S01.1080p.WEB-GRP", [
+            (f"Show.S01E0{n}.1080p.WEB-GRP.mkv", 100 * n) for n in (1, 2, 3)] + [
+            ("Subs/Show.S01E02.1080p.WEB-GRP/2_French.srt", 3), ("Subs/Show.S01E03.1080p.WEB-GRP/2_French.srt", 3)])
+        self.dl.start(self.series, [self.eps[2]], cand("Show.S01.1080p.WEB-GRP"), "missing")
+        opts = self.deluge.of("core.add_torrent_file")[0][2]
+        self.assertEqual(opts["file_priorities"], [0, 1, 0, 1, 0])
+
+    def test_pack_without_wanted_episode(self):
+        self.torrent = torrent("Show.S01.1080p.WEB-GRP", [("Show.S01E01.1080p.WEB-GRP.mkv", 100)])
+        with self.assertRaises(downloads.DownloadError):
+            self.dl.start(self.series, [self.eps[3]], cand("Show.S01.1080p.WEB-GRP"), "missing")
+        self.assertEqual(self.deluge.of("core.add_torrent_file"), [])
+
+    def test_dry_run(self):
+        self.conf.dry_run = True
+        with self.assertRaises(downloads.DryRun):
+            self.start_movie()
+        self.assertEqual(self.deluge.calls, [])
+        self.assertEqual(self.store.q("SELECT * FROM downloads"), [])
+
+    def test_refused(self):
+        self.deluge.tid = None
+        with self.assertRaises(downloads.DownloadError):
+            self.start_movie()
+
+    def test_magnet_waits_for_metadata(self):
+        self.torrent = "magnet:?xt=urn:btih:abc123"
+        did = self.dl.start(self.movie, [], cand("Movie.2020.1080p.WEB-GRP"), "missing")
+        self.assertEqual(len(self.deluge.of("core.add_torrent_magnet")), 1)
+        self.deluge.live = {"abc123": {"state": "Downloading Metadata", "progress": 0, "total_wanted": 0}}
+        self.dl.poll()
+        self.assertEqual(self.deluge.of("core.set_torrent_options"), [])
+        self.deluge.live["abc123"]["state"] = "Downloading"
+        self.deluge.status["abc123"] = {"files": [{"path": "M/a.nfo", "size": 5}, {"path": "M/Movie.2020.1080p.WEB-GRP.mkv", "size": 900}]}
+        self.dl.poll()
+        self.assertEqual(self.deluge.of("core.set_torrent_options"), [("abc123", {"file_priorities": [0, 1]})])
+        self.assertEqual(self.store.get("downloads", did)["size"], 900)
+        self.dl.poll()
+        self.assertEqual(len(self.deluge.of("core.set_torrent_options")), 1)
+
+
+class Poll(Base):
+    def test_progress_then_completed(self):
+        did = self.start_movie()
+        self.deluge.live = {"abc123": {"state": "Downloading", "progress": 40.0, "download_payload_rate": 500,
+                                       "eta": 60, "total_wanted": 905}}
+        self.dl.poll()
+        row = self.store.get("downloads", did)
+        self.assertEqual((row["state"], row["progress"], row["rate"], row["eta"]), ("downloading", 0.4, 500, 60))
+        self.deluge.live["abc123"].update(state="Seeding", progress=100.0, is_finished=True)
+        self.deluge.status["abc123"] = {
+            "save_path": "/dl", "file_progress": [1.0, 0, 0, 1.0],
+            "files": [{"path": "Movie.2020.1080p.WEB-GRP/Movie.2020.1080p.WEB-GRP.mkv", "size": 900},
+                      {"path": "Movie.2020.1080p.WEB-GRP/Movie.nfo", "size": 10},
+                      {"path": "Movie.2020.1080p.WEB-GRP/Sample/sample.mkv", "size": 50},
+                      {"path": "Movie.2020.1080p.WEB-GRP/Subs/English.srt", "size": 5}]}
+        self.dl.poll()
+        row = self.store.get("downloads", did)
+        self.assertEqual(row["state"], "completed")
+        files = downloads.saved_files(self.store, did)
+        self.assertEqual([(f["kind"], f["path"]) for f in files],
+                         [("video", os.path.join(self.tmp.name, "Movie.2020.1080p.WEB-GRP/Movie.2020.1080p.WEB-GRP.mkv")),
+                          ("sub", os.path.join(self.tmp.name, "Movie.2020.1080p.WEB-GRP/Subs/English.srt"))])
+
+    def test_not_complete_while_file_unfinished(self):
+        did = self.start_movie()
+        self.deluge.live = {"abc123": {"state": "Seeding", "progress": 100.0, "is_finished": True}}
+        self.deluge.status["abc123"] = {"save_path": "/dl", "file_progress": [0.5, 0, 0, 1.0],
+                                        "files": [{"path": "a.mkv", "size": 9}, {"path": "b.nfo", "size": 1},
+                                                  {"path": "c.mkv", "size": 1}, {"path": "English.srt", "size": 1}]}
+        self.dl.poll()
+        self.assertEqual(self.store.get("downloads", did)["state"], "downloading")
+
+    def test_vanished_torrent_fails_after_two_polls(self):
+        did = self.start_movie()
+        self.dl.poll()
+        self.assertEqual(self.store.get("downloads", did)["state"], "downloading")
+        self.dl.poll()
+        row = self.store.get("downloads", did)
+        self.assertEqual(row["state"], "failed")
+        self.assertEqual(self.store.reliability("group")["group:grp"]["failed"], 1)
+
+    def test_deluge_down_changes_nothing(self):
+        did = self.start_movie()
+        self.deluge.is_connected = False
+        self.assertEqual(self.dl.poll(), {"connected": False})
+        self.dl.poll()
+        self.assertEqual(self.store.get("downloads", did)["state"], "downloading")
+
+    def test_sweep_removes_data_of_finished_imports(self):
+        did = self.start_movie()
+        self.store.update("downloads", did, {"state": "imported"})
+        self.dl.poll()
+        self.dl.poll()
+        self.assertEqual(self.deluge.removed, [("abc123", True)])
+
+
+class Remove(Base):
+    def test_remove_and_blocklist(self):
+        did = self.start_movie()
+        self.dl.remove(did, True, "wrong language")
+        row = self.store.get("downloads", did)
+        self.assertEqual((row["state"], row["error"]), ("removed", "wrong language"))
+        self.assertEqual(self.deluge.removed, [("abc123", True)])
+        self.assertIn("abc123", self.store.blocked(self.movie["id"]))
+        self.assertEqual(len(self.store.blocked(self.movie["id"])), 2)  # the info hash and the normalised title
+        self.assertEqual(self.store.reliability("group")["group:grp"]["blocklisted"], 1)
+        self.assertEqual(self.store.events()[-1]["kind"], "deleted")
+
+    def test_remove_without_blocklist(self):
+        did = self.start_movie()
+        self.dl.remove(did, False, "user")
+        self.assertEqual(self.store.blocked(self.movie["id"]), set())
+
+
+class Watch(Base):
+    def torrent_state(self, **kw):
+        t = {"state": "Downloading", "total_done": 100, "total_wanted": 10_000_000, "time_added": 1000.0,
+             "download_payload_rate": 0, "name": "x"}
+        t.update(kw)
+        return t
+
+    def setup_download(self):
+        did = self.start_movie()
+        self.deluge.live = {"abc123": self.torrent_state(), "other": self.torrent_state(download_payload_rate=500_000)}
+        return did
+
+    def test_dead(self):
+        did = self.setup_download()
+        self.deluge.live["abc123"].update(total_done=0, tracker_status="Announce OK")
+        self.now = 1005
+        self.assertEqual(self.dl.watch(), [])
+        self.now = 1015
+        acts = self.dl.watch()
+        self.assertTrue(acts[0]["reason"].startswith("dead"))
+        self.assertEqual(self.store.get("downloads", did)["state"], "removed")
+        self.assertEqual(self.deluge.removed, [("abc123", True)])
+        self.assertIn("abc123", self.store.blocked(self.movie["id"]))
+        self.assertEqual(self.store.reliability("group")["group:grp"]["stalled"], 1)
+        self.assertEqual(self.store.events()[-1]["kind"], "stalled")
+
+    def test_dead_not_judged_during_outage(self):
+        self.setup_download()
+        self.deluge.live["other"]["download_payload_rate"] = 0
+        self.deluge.live["abc123"].update(total_done=0, tracker_status="Announcing")
+        self.now = 1100
+        self.assertEqual(self.dl.watch(), [])
+
+    def test_stalled(self):
+        did = self.setup_download()
+        for t in (1020, 1060):
+            self.now = t
+            self.assertEqual(self.dl.watch(), [])
+        self.now = 1170
+        acts = self.dl.watch()
+        self.assertTrue(acts[0]["reason"].startswith("stalled"))
+        self.assertEqual(self.store.get("downloads", did)["state"], "removed")
+
+    def test_progress_resets_stall(self):
+        self.setup_download()
+        for t, done in ((1020, 10 ** 6), (1060, 2 * 10 ** 6), (1170, 3 * 10 ** 6)):
+            self.now = t
+            self.deluge.live["abc123"]["total_done"] = done
+            self.deluge.live["abc123"]["download_payload_rate"] = 5000
+            self.assertEqual(self.dl.watch(), [])
+
+    def test_too_slow(self):
+        did = self.setup_download()
+        for t, done in ((1020, 100), (1060, 200)):
+            self.now = t
+            self.deluge.live["abc123"]["total_done"] = done
+            self.assertEqual(self.dl.watch(), [])
+        self.now = 1130
+        self.deluge.live["abc123"]["total_done"] = 300
+        acts = self.dl.watch()
+        self.assertTrue(acts[0]["reason"].startswith("too slow"), acts)
+        self.assertEqual(self.store.get("downloads", did)["state"], "removed")
+
+    def test_outage_pauses_clocks(self):
+        did = self.setup_download()
+        self.deluge.live["other"]["download_payload_rate"] = 0  # nothing moves anywhere
+        for t in (1020, 1060, 1200, 1400):
+            self.now = t
+            self.assertEqual(self.dl.watch(), [])
+        self.assertEqual(self.store.get("downloads", did)["state"], "downloading")
+
+    def test_wireguard_down_pauses(self):
+        did = self.setup_download()
+        self.dl._wg_age = lambda now: 9999.0
+        for t in (1020, 1060, 1200):
+            self.now = t
+            self.assertEqual(self.dl.watch(), [])
+        self.assertEqual(self.store.get("downloads", did)["state"], "downloading")
+
+    def test_deluge_disconnected_skips(self):
+        did = self.setup_download()
+        self.deluge.is_connected = False
+        self.assertEqual(self.dl.watch(), [])
+        self.assertEqual(self.store.get("downloads", did)["state"], "downloading")
+
+    def test_replacement_cap(self):
+        did = self.setup_download()
+        self.conf.max_replacements = 1
+        self.store.insert("downloads", {"title_id": self.movie["id"], "episode_ids": [], "purpose": "missing", "release": {},
+                                        "state": "removed", "error": "stalled: no progress", "added_at": "x"})
+        self.deluge.live["abc123"].update(total_done=0, tracker_status="Announce OK")
+        self.now = 1015
+        self.assertEqual(self.dl.watch(), [])
+        self.assertEqual(self.store.get("downloads", did)["state"], "downloading")
+
+    def test_dry_run_only_reports(self):
+        did = self.setup_download()
+        self.conf.dry_run = True
+        self.deluge.live["abc123"].update(total_done=0, tracker_status="Announce OK")
+        self.now = 1015
+        acts = self.dl.watch()
+        self.assertTrue(acts[0]["dryRun"])
+        self.assertEqual(self.store.get("downloads", did)["state"], "downloading")
+
+    def test_metadata_never_arrives(self):
+        self.torrent = "magnet:?xt=urn:btih:abc123"
+        did = self.dl.start(self.movie, [], cand("Movie.2020.1080p.WEB-GRP"), "missing")
+        self.deluge.live = {"abc123": self.torrent_state(state="Downloading Metadata", total_done=0),
+                            "other": self.torrent_state(download_payload_rate=500)}
+        self.now = 1050
+        acts = self.dl.watch()
+        self.assertTrue(acts[0]["reason"].startswith("no metadata"))
+        self.assertEqual(self.store.get("downloads", did)["state"], "removed")
+
+
+class Probe(Base):
+    def setUp(self):
+        super().setUp()
+        self.torrent = torrent("Movie.2020.1080p.WEB-GRP", [("Movie.nfo", 10), ("Movie.2020.1080p.WEB-GRP.mkv", 900_000_000)])
+        self.conf.probe_bytes, self.conf.probe_timeout = 1000, 30
+        self.probed = []
+        self.result = {"streams": tiers.Streams(audio=["swedish", "french"], subs=["french"]), "video": True, "duration": 5000}
+
+        def ffprobe(path):
+            self.probed.append(path)
+            if isinstance(self.result, Exception):
+                raise self.result
+            return self.result
+        self.dl._ffprobe = ffprobe
+        self.progress = [0, 500, 1200]
+        self.deluge.status["abc123"] = lambda d: self.status()
+
+    def status(self):
+        i = min(len(self.deluge.of("web.get_torrent_status")) - 1, len(self.progress) - 1)
+        return {"state": "Downloading", "total_done": self.progress[i], "save_path": "/dl/probe",
+                "file_progress": [0, 0.001], "files": [{"path": "M/Movie.nfo", "size": 10},
+                                                       {"path": "M/Movie.2020.1080p.WEB-GRP.mkv", "size": 900_000_000}]}
+
+    def test_probe_reads_partial_main_video(self):
+        s = self.dl.probe_header(cand("Movie.2020.1080p.WEB-GRP"), self.movie)
+        self.assertEqual((s.audio, s.subs), (["swedish", "french"], ["french"]))
+        (_, (_, _, opts)), = [(0, p) for p in self.deluge.of("core.add_torrent_file")]
+        self.assertEqual(opts["file_priorities"], [0, 1])
+        self.assertEqual(opts["download_location"], "/dl/probe")
+        self.assertTrue(opts["sequential_download"] and opts["prioritize_first_last_pieces"])
+        self.assertEqual(self.probed, [os.path.join(self.tmp.name, "probe", "M/Movie.2020.1080p.WEB-GRP.mkv")])
+        self.assertEqual(self.deluge.removed, [("abc123", True)])
+        self.assertEqual(self.store.events()[-1]["kind"], "probed")
+
+    def test_probe_is_cached(self):
+        c = cand("Movie.2020.1080p.WEB-GRP")
+        self.dl.probe_header(c, self.movie)
+        again = self.dl.probe_header(c, self.movie)
+        self.assertEqual(again.audio, ["swedish", "french"])
+        self.assertEqual(len(self.deluge.of("core.add_torrent_file")), 1)
+        self.assertEqual(self.store.torrent_get(c.key)["probe"]["audio"], ["swedish", "french"])
+
+    def test_unreadable_returns_none_and_is_cached(self):
+        self.result = RuntimeError("moov atom not found")
+        c = cand("Movie.2020.1080p.WEB-GRP")
+        self.assertIsNone(self.dl.probe_header(c, self.movie))
+        self.assertEqual(self.deluge.removed, [("abc123", True)])
+        self.assertIsNone(self.dl.probe_header(c, self.movie))
+        self.assertEqual(len(self.deluge.of("core.add_torrent_file")), 1)
+
+    def test_timeout_removes_and_does_not_cache(self):
+        self.progress = [0]
+        c = cand("Movie.2020.1080p.WEB-GRP")
+        self.assertIsNone(self.dl.probe_header(c, self.movie))
+        self.assertEqual(self.deluge.removed, [("abc123", True)])
+        self.assertIsNone(self.store.torrent_get(c.key))
+        self.assertEqual(self.probed, [])
+
+    def test_deluge_error_removes(self):
+        def boom(d):
+            raise ClientError("rpc")
+        self.deluge.status["abc123"] = boom
+        self.assertIsNone(self.dl.probe_header(cand("Movie.2020.1080p.WEB-GRP"), self.movie))
+        self.assertEqual(self.deluge.removed, [("abc123", True)])
+
+    def test_refused_torrent_is_not_removed(self):
+        self.deluge.tid = None
+        self.assertIsNone(self.dl.probe_header(cand("Movie.2020.1080p.WEB-GRP"), self.movie))
+        self.assertEqual(self.deluge.removed, [])
+
+    def test_magnet_sets_priorities_after_metadata(self):
+        self.torrent = "magnet:?xt=urn:btih:abc123"
+        states = iter([{"state": "Downloading Metadata", "files": []}])
+
+        def st(d):
+            try:
+                return next(states)
+            except StopIteration:
+                return self.status() | {"total_done": 5000}
+        self.deluge.status["abc123"] = st
+        s = self.dl.probe_header(cand("Movie.2020.1080p.WEB-GRP"), self.movie)
+        self.assertIsNotNone(s)
+        self.assertEqual(self.deluge.of("core.set_torrent_options"), [("abc123", {"file_priorities": [0, 1]})])
+        self.assertEqual(self.deluge.removed, [("abc123", True)])
+
+    def test_no_audio_is_unreadable(self):
+        self.result = {"streams": tiers.Streams(), "video": True, "duration": 1}
+        self.assertIsNone(self.dl.probe_header(cand("Movie.2020.1080p.WEB-GRP"), self.movie))
+
+
+if __name__ == "__main__":
+    unittest.main()

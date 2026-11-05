@@ -1,0 +1,29 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/files/2/restore",
+    "auth": "bearer"
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "id": 2,
+      "path": "/media/movies/Alpha (2020)/Alpha.2020.720p.mkv",
+      "size": 10,
+      "sceneName": "Alpha.2020.MULTi-GRP",
+      "streams": {
+        "audio": [
+          "english"
+        ],
+        "subs": []
+      },
+      "tier": 5,
+      "tierLabel": "T5",
+      "covers": [
+        "english"
+      ],
+      "state": "replaced",
+      "measuredAt": "2026-11-05T09:16:57+00:00"
+    }
+  }
+}

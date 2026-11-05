@@ -1,0 +1,47 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/titles",
+    "body": {
+      "kind": "movie",
+      "tmdbId": 300,
+      "requestedBy": "alice"
+    },
+    "auth": "bearer"
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "id": 3,
+      "kind": "movie",
+      "tmdbId": 300,
+      "imdbId": "tt0000300",
+      "name": "Gamma",
+      "year": 2026,
+      "originalLanguage": "english",
+      "status": "Released",
+      "releaseDate": "2026-03-01",
+      "available": true,
+      "wanted": true,
+      "source": "request",
+      "hasFile": false,
+      "tier": null,
+      "tierLabel": null,
+      "episodes": [],
+      "searching": false,
+      "downloading": false,
+      "seasons": [],
+      "downloads": [],
+      "schedule": [
+        {
+          "season": -1,
+          "episode": -1,
+          "nextAt": "2026-11-05T12:00:00+00:00",
+          "attempts": 0,
+          "lastAt": "2026-11-05T12:00:00+00:00",
+          "lastOutcome": "requested"
+        }
+      ]
+    }
+  }
+}

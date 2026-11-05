@@ -1,0 +1,23 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/searches?titleId=2",
+    "auth": "bearer"
+  },
+  "response": {
+    "status": 200,
+    "body": [
+      {
+        "id": 1,
+        "titleId": 2,
+        "season": 1,
+        "episode": 2,
+        "at": "2026-11-05T12:00:00+00:00",
+        "reason": "manual",
+        "outcome": "picked",
+        "candidates": 2,
+        "pick": "Beta.S01.MULTi.1080p.WEB.EAC3.5.1.AV1-BYOR"
+      }
+    ]
+  }
+}

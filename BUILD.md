@@ -1,0 +1,151 @@
+# jellyboost-grab: build contract
+
+What each module owns and how they call each other. DESIGN.md says why; this file says how. Standard library only (Python 3.12), `unittest` with fakes, no network in tests. Small modules, type hints, `logging`, sparse comments.
+
+## Already written (use them, don't rewrite)
+
+| Module | What it does |
+|---|---|
+| `release.py` | `parse(title) -> Release`, `norm()`, `matches()`, `covers_episode()` |
+| `meta.py` | `torrent_files(bytes)`, `videos()`, `nfo_files()`, `sidecar_subs()`, `parse_nfo(text) -> Streams` |
+| `estimate.py` | `estimate(release, original_language, priors, indexer, file_subs, nfo)`, `from_streams()`, `features()`, `Prior` |
+| `choose.py` | `Target`, `Candidate`, `screen()`, `apply_files()`, `attach_reliability()`, `rank()`, `pick()` |
+| `prowlarr.py` | `Prowlarr(url, config_xml, gap)`: `search()`, `search_target(target)`, `ping()`; `torrent_bytes(result)` |
+| `nfo.py` | `NfoReader`: reads an NFO-only torrent through Deluge |
+| `config.py` | `Conf` (every setting, `JBG_*` variables), `load()`, `read_secret()`, path mapping helpers |
+| `store.py` | the schema and `Store` (generic `q/one/x/insert/update/get`, titles, episodes, files, events, reliability, blocklist, priors, torrent cache) |
+| `tiers.py` | `Streams`, `measure()`, `covers()`, `lost()`, `label()`, `lang_key()`, `sidecar_langs()`, `FLOOR`. Copied from arr-releases on 2026-11-05; `HOUSEHOLD` is still fixed (TODO: take it from Jellyboost's Languages endpoint) |
+| `deluge.py` | `Deluge` (JSON-RPC), `fetch_release()`, `ClientError`, `read_api_key()`. Copied from arr-releases' `clients.py` on 2026-11-05 |
+| `jellyboost.py` | `Jellyboost` client for the service endpoints of CONTRACT.md section 3, `TmdbKey`, `Link` |
+| `services.py` | writes `service.json` (CONTRACT.md section 1) and creates the downloads folders |
+
+Nothing may import or call Sonarr, Radarr or arr-releases: this repository is self-contained, and `tiers.py` and `deluge.py` are vendored copies.
+
+## Rules everyone applies
+
+- **Required tier and "better".** A file serves the household when `tiers.covers()` returns both household languages. The goal is tier 1 (`tiers.measure`).
+  - A **missing** item accepts any measured file with a video of the right length.
+  - An **upgrade** accepts a file only when its measured tier is lower than the current one and `tiers.lost(current, new)` is empty, except when the current file is below the floor (`tier >= tiers.FLOOR`): then losing a language is allowed (rule confirmed by the user).
+- **The current file is never removed without a measured better one.** The replaced file moves to `conf.undo_dir` for `undo_days`, as `files.state='replaced'` with `undo_path`.
+- **Library layout** (what Jellyfin expects, unchanged): `movies/<Name> (<year>)/<release name>.<ext>` and `series/<Name>/Season <N>/<release name>.<ext>`. When the title already has a folder (`titles.folder`), use it. File names keep the release name; sidecar subtitles keep their language suffix (`<release name>.en.srt`).
+- **Events:** every state change calls `store.event(kind, title_id, episode_id, download_id, **data)`.
+- **Reliability:** `store.bump("group:<g>", grabbed=1)` and the same for `"indexer:<i>"`, on grab, import, failure, blocklist and stall. On import, `honest=1` when the measured tier ≤ the estimate's `likelyTier`, else `overpromised=1`.
+- **Dry run** (`conf.dry_run`): searches, NFO reads, probes and plans run; nothing is added to Deluge for a full download, and nothing is copied or deleted in the library.
+- **Import root** (`conf.import_root`): when set, imports go under it instead of `conf.library` (rollout test), and Jellyfin isn't asked to scan.
+
+## Modules to build
+
+### A. Library: `tmdb.py`, `jellyboost.py`, `probe.py`, `library.py`
+
+- `tmdb.Tmdb(key)`: `key` is the API key or a function giving the current one. TMDB v3, about 10 requests a second, a 429 waits once.
+  - `movie(tmdb_id)` returns `{tmdb_id, imdb_id, name, original_name, original_language (tiers.lang_key of the ISO code), year, names, status, release_date}`. `names` covers the title, original title, alternative titles and the French title from `translations`. `release_date` is the digital release from `release_dates` (type 4), else the theatrical one.
+  - `tv(tmdb_id)` returns `{… same fields, seasons: [{season, episodes: [{episode, name, air_date}]}]}`, without season 0.
+  - `find_tmdb(imdb_id=…, tvdb_id=…)` returns the TMDB id.
+  - The key comes from Jellyboost (`GET /Jellyboost/Services/Tmdb`), cached and fetched again daily or when TMDB answers 401 (`jellyboost.TmdbKey`). `JBG_TMDB_KEY` overrides it.
+- `jellyboost.Jellyboost(url, token)`: the service endpoints of CONTRACT.md section 3, with the headers `X-Jellyboost-Service` and `X-Jellyboost-Token`. No service holds a Jellyfin API key.
+  - `movies()` / `series()` / `episodes(series_id)` page through `GET /Jellyboost/Services/Library` (`kind`, `seriesId`, `startIndex`, `limit`). They return `{id, name, original_title, year, path, tmdb_id, imdb_id, tvdb_id, series_id, season, episode}`. Paths are the ones Jellyfin sees (`/media/...`).
+  - `refresh(paths)` calls `POST /Jellyboost/Services/Scan` with `{paths}`.
+  - `languages()` (`GET /Languages`), `tmdb_key()` (`GET /Tmdb`) and `ping()` (`GET /Ping`; true when the answer names us).
+  - `Link` tracks whether Jellyboost answers: `waiting` until the first answer, then `ok` or `down`.
+- `probe.ffprobe(path) -> {streams: Streams, duration, video: bool}`: runs `ffprobe -show_entries stream=codec_type:stream_tags=language,title:format=duration -of json` with a timeout. Add `tiers.sidecar_langs` of the folder's subtitle files to `subs`. `probe.measure(path, original_language)` returns `{streams, tier, label, covers, duration}`.
+- `library.Library(conf, store, jellyboost, tmdb)`:
+  - `sync()` reads every movie, series and episode through Jellyboost, then for each:
+    - upsert the title (TMDB data for new titles, refreshed every `conf.tmdb_hours`);
+    - upsert its episodes from TMDB, plus the ones Jellyboost lists;
+    - record the current file (state 'current', origin 'library'), measured with `probe` when it's new or its size/mtime changed;
+    - mark files whose path vanished as 'deleted'.
+  - Series in the library get `wanted=1` (follow new episodes) when `conf.follow_returning` is set and TMDB says "Returning Series". Episodes after the newest episode on disk are wanted.
+  - `sync()` returns counts and emits `scanned`. It never deletes or moves anything on disk.
+  - `measure_file(path, title, episode_id)` is exposed for the importer.
+
+### B. Downloads and import: `downloads.py`, `importer.py`
+
+- `downloads.Downloads(conf, store, deluge)`:
+  - `start(title, episode_ids, candidate, purpose, search_id) -> download_id`:
+    1. fetch the .torrent (`prowlarr.torrent_bytes`) or the magnet;
+    2. add it to Deluge at `conf.downloads_deluge` with label `conf.label`;
+    3. select only the video files of the wanted episodes (plus sidecar subtitles);
+    4. record the row (state 'downloading') and bump `grabbed`.
+    In dry run, raise `DryRun`.
+  - `poll()` updates progress, rate, ETA and state from Deluge (`web.update_ui`); a finished torrent becomes 'completed'.
+  - Stall watchdog: port the logic of `arr_releases/stall.py` (dead, stalled, too slow, outage pauses) to these downloads. A judged download is removed with its data, blocklisted, and bumps `stalled`; the scheduler then tries the next candidate.
+  - `remove(download_id, blocklist: bool, reason)`.
+  - `probe_header(candidate, title) -> Streams | None` downloads only the first `conf.probe_bytes` of the main video (file priorities plus first-pieces priority, in a probe folder under `downloads_deluge`), ffprobes the partial file, then always removes the torrent with its data. One at a time; timeout `conf.probe_timeout`. MP4 with the index at the end returns None. The result is cached in `store.torrent_put(key, probe=…)`.
+- `importer.Importer(conf, store, library, jellyboost)`:
+  - `run(download_id)` on a 'completed' download:
+    1. map each video file to its episode (`release.parse` of the file name, else the only episode);
+    2. measure it;
+    3. check the duration against TMDB's or the current file's (±10 %);
+    4. accept or reject per the rules above;
+    5. copy into the layout through a temporary name, then rename;
+    6. move the replaced file to undo and update `files`;
+    7. ask Jellyboost to scan the folder (`POST /Jellyboost/Services/Scan`).
+    It sets state 'imported' or 'rejected'. A rejected release goes on the blocklist with its measured streams. Errors set 'failed'.
+  - `restore(file_id)` puts a replaced file back from undo, if it's still there.
+  - `purge_undo()` deletes undo files older than `undo_days`.
+
+### C. Searching and scheduling: `search.py`, `scheduler.py`
+
+- `search.Searcher(conf, store, prowlarr, nfo_reader, downloads)`:
+  - `decide(title_id, season=None, episode=None, reason) -> search dict`:
+    1. build the `choose.Target` from the title and episode rows;
+    2. `prowlarr.search_target`, then screen, dropping blocklisted keys;
+    3. rank with `store.priors_list()` and reliability;
+    4. for the top `max_torrent_reads`, read the .torrent file list (cached);
+    5. for the top `max_nfo_reads` with an NFO, read it (`nfo_reader`, when `conf.nfo_reads`);
+    6. for the top `max_probes` whose estimate is still unsure (source 'title' or 'prior' and p_all between 0.2 and 0.8), `downloads.probe_header` when `conf.probe_reads`;
+    7. rank again, then pick.
+  - The pick must be **expected better than the current file**: for an upgrade, the candidate's likely tier is below the current measured tier. Otherwise the outcome is 'nothing-better'.
+  - It stores the search (top 20 candidates as `to_dict`, rejections counted, the pick and the reason), emits `searched`, and returns it.
+- `scheduler.Scheduler(conf, store, searcher, downloads, importer, library)`:
+  - `tick()` every `conf.tick`:
+    1. `downloads.poll()` and the stall watchdog;
+    2. import the completed downloads;
+    3. walk the due items in `schedule`: wanted and missing, or below tier 1 and not tried within backoff;
+    4. search them and start the pick (at most `max_downloads` running);
+    5. update the schedule.
+  - Backoff: 1 h, 6 h, 1 day, then 7 days. After a 'nothing-better', 30 days. A new episode's first search waits until 6 hours after its air date. A movie waits until its `release_date`.
+  - A rejected or stalled download leads to the next candidate of the same search (up to `max_attempts`) before falling back to backoff.
+  - `request(kind, tmdb_id, seasons, requested_by) -> title`: create or update the title from TMDB, mark wanted, and schedule now. It's used by the API.
+  - Library sync every `conf.library_hours`, and undo purge daily.
+
+### D. API and process: `api.py`, `__main__.py`, Dockerfile, deploy
+
+`api.Api(conf, store, scheduler, searcher, downloads, importer, library)`:
+- JSON over `http.server.ThreadingHTTPServer`, with a `Authorization: Bearer` token (`hmac.compare_digest`) except on `/health`.
+- Errors are `{error}` with 400, 401, 404 or 409.
+
+| Call | Body / query | Returns |
+|---|---|---|
+| `GET /health` | | `{ok, jellyboost ("ok"\|"waiting"\|"down"), prowlarr, deluge, titles, files, downloadsActive, dryRun, degraded: [reason]}` |
+| `GET /titles` | `kind`, `tmdb`, `wanted` | `[TitleSummary]` |
+| `GET /titles/{id}` | | `Title`: summary plus `episodes` (`[{id, season, episode, name, airDate, wanted, file: FileSummary or null}]`), `seasons` (`[{season, wanted, episodes, aired, onDisk}]`), `downloads` (active), `schedule` |
+| `POST /titles` | `{kind, tmdbId, seasons?: [n], follow?: bool, requestedBy?}` | `Title`; creates or updates, marks wanted, schedules a search now |
+| `PATCH /titles/{id}` | `{wanted?, follow?, seasons?: {"1": true}, episodes?: {"<id>": false}}` | `Title`. Archive and prune set `wanted=false` here |
+| `POST /titles/{id}/search` | `{season?, episode?, download?: bool}` | `Search`; synchronous; `download=true` also starts the pick |
+| `GET /searches/{id}`, `GET /searches?titleId=` | | `Search` / `[SearchSummary]` |
+| `GET /titles/{id}/files` | | `[FileSummary]`, current and replaced |
+| `DELETE /files/{id}` | `?keep=1` only forgets it | deletes the file and its sidecars from disk, `state='deleted'`, item unwanted |
+| `POST /files/{id}/restore` | | puts a replaced file back from undo |
+| `POST /titles/{id}/rescan` | | re-measures the title's files from disk |
+| `POST /lookup` | `{paths: [Jellyfin paths]}` | `[{path, titleId, episodeId, fileId, tier, tierLabel, streams, covers}]` |
+| `GET /downloads` | `state=active\|all`, `titleId` | `[Download]`: id, titleId, episodeIds, purpose, title, indexer, state, progress, size, sizeLeft, rate, eta, expected tier label |
+| `DELETE /downloads/{id}` | `?blocklist=1` | removes it |
+| `GET /events` | `after`, `limit` | `[Event]` |
+| `GET /reliability` | `kind=group\|indexer` | `{key: counts}` |
+| `GET /priors` | `group` | per group and class: n and feature rates |
+
+- `TitleSummary`: `{id, kind, tmdbId, imdbId, name, year, originalLanguage, status, releaseDate, available, wanted, source, hasFile, tier, tierLabel, episodes: {total, aired, onDisk, wanted}, searching, downloading}`.
+- `FileSummary`: `{id, path (Jellyfin path), size, sceneName, streams, tier, tierLabel, covers, state, measuredAt}`.
+- `available` is true when a movie's `release_date` is today or earlier, or when a series has an aired episode.
+
+`__main__.py`:
+- `python -m jellyboost_grab` loads the config, the store and the clients. It runs the first library sync in the background, then the scheduler thread and the API, and stops cleanly on SIGTERM.
+- CLI: `sync`, `search <titleId> [season episode]`, `request movie|series <tmdbId> [seasons…]`, `status`.
+
+Container (see README.md; discovery and the calls to Jellyboost are in CONTRACT.md):
+- Base `python:3.12.7-slim` plus `ffmpeg`, running as uid:gid 1001:1002 (the owner of the library and of Deluge's files).
+- Mounts: the library at `/media` (read-write, the path Jellyfin sees, so `JBG_LIBRARY` and `JBG_LIBRARY_JELLYFIN` are both `/media`), the host's `/mnt/downloads` at `/downloads` (the service creates `/downloads/jellyboost-grab`, `probe/` and `nfo/`), Prowlarr's `config.xml` (read-only) at `/config/prowlarr.xml`, Deluge's web password (read-only) at `/config/deluge.password`, its own folder of the `jellyboost-services` volume at `/jellyboost-services/jellyboost-grab`, and the data volume at `/data`.
+- Bridge network with the port published on `127.0.0.1` only; it listens on `0.0.0.0:7980` inside (`JBG_LISTEN`). Jellyboost, Prowlarr and Deluge are reached at `host.docker.internal`.
+- At start: create the downloads folders, write `service.json`, then wait until Jellyboost answers `Ping` with our token (retry every 30 seconds; `/health` says `"jellyboost": "waiting"` and the scheduler doesn't start; the API answers meanwhile).
+- No Deluge password: degraded mode (searches and plans only, as a dry run), reported in `/health` as `degraded: ["deluge-password"]`.

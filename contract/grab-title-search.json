@@ -1,0 +1,157 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/titles/2/search",
+    "body": {
+      "season": 1,
+      "episode": 1,
+      "download": false
+    },
+    "auth": "bearer"
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "id": 2,
+      "titleId": 2,
+      "season": 1,
+      "episode": 1,
+      "at": "2026-11-05T12:00:00+00:00",
+      "reason": "manual",
+      "outcome": "nothing-better",
+      "candidates": [
+        {
+          "title": "Beta S01E01 1080p WEB h264-GRACE",
+          "indexer": "PublicTracker",
+          "seeders": 5,
+          "size": 943718400,
+          "infoHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "rejected": "not better than T2",
+          "release": {
+            "name": "beta",
+            "alt_names": [],
+            "year": null,
+            "season": 1,
+            "episodes": [
+              1
+            ],
+            "complete": false,
+            "resolution": 1080,
+            "source": "web",
+            "service": null,
+            "group": "GRACE",
+            "lang_class": "plain",
+            "dubbed": false,
+            "eng_subs": false,
+            "audio_description": false,
+            "bad": false
+          },
+          "estimate": {
+            "p": {
+              "orig": 0.9,
+              "fr_audio": 0.05,
+              "en_audio": 0.2,
+              "en_subs": 0.6,
+              "fr_subs": 0.3
+            },
+            "expectedTier": 4.61,
+            "likelyTier": 6,
+            "likelyLabel": "below floor",
+            "pAll": 0.228,
+            "source": "title",
+            "evidence": {}
+          },
+          "nfo": null,
+          "reliability": null,
+          "penalty": 0,
+          "files": null,
+          "notes": []
+        },
+        {
+          "title": "Beta.S01.MULTi.1080p.WEB.EAC3.5.1.AV1-BYOR",
+          "indexer": "PrivateTracker",
+          "seeders": 32,
+          "size": 15032385536,
+          "infoHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "rejected": "not better than T2",
+          "release": {
+            "name": "beta",
+            "alt_names": [],
+            "year": null,
+            "season": 1,
+            "episodes": [],
+            "complete": false,
+            "resolution": 1080,
+            "source": "web",
+            "service": null,
+            "group": "BYOR",
+            "lang_class": "multi",
+            "dubbed": false,
+            "eng_subs": false,
+            "audio_description": false,
+            "bad": false
+          },
+          "estimate": {
+            "p": {
+              "orig": 0.768,
+              "fr_audio": 0.38,
+              "en_audio": 0.66,
+              "en_subs": 0.14,
+              "fr_subs": 0.28
+            },
+            "expectedTier": 5.08,
+            "likelyTier": 5,
+            "likelyLabel": "T5",
+            "pAll": 0.392,
+            "source": "title",
+            "evidence": {
+              "class": 3
+            }
+          },
+          "nfo": null,
+          "reliability": {
+            "group": {
+              "n": 2,
+              "failed": 0,
+              "rate": 0.0
+            },
+            "indexer": {
+              "n": 2,
+              "failed": 0,
+              "rate": 0.0
+            }
+          },
+          "penalty": 0,
+          "files": null,
+          "notes": []
+        }
+      ],
+      "pick": null,
+      "target": {
+        "kind": "episode",
+        "names": [
+          "Beta"
+        ],
+        "original_language": "swedish",
+        "year": null,
+        "season": 1,
+        "episode": 1,
+        "season_episodes": 3
+      },
+      "purpose": "upgrade",
+      "current": {
+        "fileId": 3,
+        "tier": 2,
+        "label": "T2"
+      },
+      "counts": {
+        "results": 2,
+        "viable": 0,
+        "rejected": {
+          "not better than T2": 2
+        }
+      },
+      "queue": []
+    }
+  }
+}

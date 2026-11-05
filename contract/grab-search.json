@@ -1,0 +1,209 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/searches/1",
+    "auth": "bearer"
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "id": 1,
+      "titleId": 2,
+      "season": 1,
+      "episode": 2,
+      "at": "2026-11-05T12:00:00+00:00",
+      "reason": "manual",
+      "outcome": "picked",
+      "candidates": [
+        {
+          "title": "Beta.S01.MULTi.1080p.WEB.EAC3.5.1.AV1-BYOR",
+          "indexer": "PrivateTracker",
+          "seeders": 32,
+          "size": 15032385536,
+          "infoHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "rejected": null,
+          "release": {
+            "name": "beta",
+            "alt_names": [],
+            "year": null,
+            "season": 1,
+            "episodes": [],
+            "complete": false,
+            "resolution": 1080,
+            "source": "web",
+            "service": null,
+            "group": "BYOR",
+            "lang_class": "multi",
+            "dubbed": false,
+            "eng_subs": false,
+            "audio_description": false,
+            "bad": false
+          },
+          "estimate": {
+            "p": {
+              "orig": 0.768,
+              "fr_audio": 0.38,
+              "en_audio": 0.66,
+              "en_subs": 0.14,
+              "fr_subs": 0.28
+            },
+            "expectedTier": 5.08,
+            "likelyTier": 5,
+            "likelyLabel": "T5",
+            "pAll": 0.392,
+            "source": "title",
+            "evidence": {
+              "class": 3
+            }
+          },
+          "nfo": null,
+          "reliability": null,
+          "penalty": 0,
+          "files": null,
+          "notes": []
+        },
+        {
+          "title": "Beta S01E01 1080p WEB h264-GRACE",
+          "indexer": "PublicTracker",
+          "seeders": 5,
+          "size": 943718400,
+          "infoHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "rejected": "another episode",
+          "release": {
+            "name": "beta",
+            "alt_names": [],
+            "year": null,
+            "season": 1,
+            "episodes": [
+              1
+            ],
+            "complete": false,
+            "resolution": 1080,
+            "source": "web",
+            "service": null,
+            "group": "GRACE",
+            "lang_class": "plain",
+            "dubbed": false,
+            "eng_subs": false,
+            "audio_description": false,
+            "bad": false
+          },
+          "estimate": null,
+          "nfo": null,
+          "reliability": null,
+          "penalty": 0,
+          "files": null,
+          "notes": []
+        }
+      ],
+      "pick": {
+        "title": "Beta.S01.MULTi.1080p.WEB.EAC3.5.1.AV1-BYOR",
+        "indexer": "PrivateTracker",
+        "seeders": 32,
+        "size": 15032385536,
+        "infoHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "rejected": null,
+        "release": {
+          "name": "beta",
+          "alt_names": [],
+          "year": null,
+          "season": 1,
+          "episodes": [],
+          "complete": false,
+          "resolution": 1080,
+          "source": "web",
+          "service": null,
+          "group": "BYOR",
+          "lang_class": "multi",
+          "dubbed": false,
+          "eng_subs": false,
+          "audio_description": false,
+          "bad": false
+        },
+        "estimate": {
+          "p": {
+            "orig": 0.768,
+            "fr_audio": 0.38,
+            "en_audio": 0.66,
+            "en_subs": 0.14,
+            "fr_subs": 0.28
+          },
+          "expectedTier": 5.08,
+          "likelyTier": 5,
+          "likelyLabel": "T5",
+          "pAll": 0.392,
+          "source": "title",
+          "evidence": {
+            "class": 3
+          }
+        },
+        "nfo": null,
+        "reliability": null,
+        "penalty": 0,
+        "files": null,
+        "notes": [],
+        "key": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "episodeIds": [
+          2
+        ]
+      },
+      "target": {
+        "kind": "episode",
+        "names": [
+          "Beta"
+        ],
+        "original_language": "swedish",
+        "year": null,
+        "season": 1,
+        "episode": 2,
+        "season_episodes": 3
+      },
+      "purpose": "missing",
+      "current": null,
+      "counts": {
+        "results": 2,
+        "viable": 1,
+        "rejected": {
+          "another episode": 1
+        }
+      },
+      "queue": [
+        {
+          "key": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "raw": {
+            "title": "Beta.S01.MULTi.1080p.WEB.EAC3.5.1.AV1-BYOR",
+            "indexer": "PrivateTracker",
+            "seeders": 32,
+            "size": 15032385536,
+            "guid": "Beta.S01.MULTi.1080p.WEB.EAC3.5.1.AV1-BYOR",
+            "infoHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "downloadUrl": "http://x/Beta.S01.MULTi.1080p.WEB.EAC3.5.1.AV1-BYOR"
+          },
+          "estimate": {
+            "p": {
+              "orig": 0.768,
+              "fr_audio": 0.38,
+              "en_audio": 0.66,
+              "en_subs": 0.14,
+              "fr_subs": 0.28
+            },
+            "expectedTier": 5.08,
+            "likelyTier": 5,
+            "likelyLabel": "T5",
+            "pAll": 0.392,
+            "source": "title",
+            "evidence": {
+              "class": 3
+            }
+          },
+          "files": null,
+          "episodeIds": [
+            2
+          ]
+        }
+      ],
+      "why": "best expected tier T5 (expected 5.1, all served 39%, from title)",
+      "tried": []
+    }
+  }
+}

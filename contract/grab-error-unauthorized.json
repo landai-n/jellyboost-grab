@@ -1,0 +1,13 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/titles",
+    "auth": "none"
+  },
+  "response": {
+    "status": 401,
+    "body": {
+      "error": "missing or wrong bearer token"
+    }
+  }
+}

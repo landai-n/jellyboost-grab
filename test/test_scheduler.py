@@ -1,0 +1,378 @@
+import os
+import sys
+import unittest
+from datetime import datetime, timedelta, timezone
+
+HERE = os.path.dirname(__file__)
+sys.path.insert(0, os.path.join(HERE, "..", "service"))
+
+from jellyboost_grab import config  # noqa: E402
+from jellyboost_grab.scheduler import Scheduler  # noqa: E402
+from jellyboost_grab.search import Searcher, parse_time  # noqa: E402
+from jellyboost_grab.store import MOVIE, Store  # noqa: E402
+
+MB = 1024 ** 2
+GB = 1024 ** 3
+T0 = datetime(2026, 11, 5, 12, 0, tzinfo=timezone.utc)
+
+
+from jellyboost_grab.downloads import DryRun  # noqa: E402
+
+
+class Clock:
+    def __init__(self):
+        self.t = T0
+
+    def __call__(self):
+        return self.t
+
+
+class FakeProwlarr:
+    def __init__(self, results=()):
+        self.results, self.calls = list(results), 0
+
+    def search_target(self, target):
+        self.calls += 1
+        return list(self.results)
+
+
+class FakeDownloads:
+    def __init__(self, store):
+        self.store, self.dry, self.polls, self.started = store, False, 0, []
+
+    def start(self, title, episode_ids, candidate, purpose, search_id):
+        if self.dry:
+            raise DryRun()
+        did = self.store.insert("downloads", {"title_id": title["id"], "episode_ids": episode_ids, "search_id": search_id,
+                                              "purpose": purpose, "release": candidate.to_dict(), "state": "downloading",
+                                              "added_at": "2026-11-05T12:00:00+00:00"})
+        self.started.append((title["id"], list(episode_ids), candidate.raw["title"]))
+        return did
+
+    def watch(self):
+        return []
+
+    def poll(self):
+        self.polls += 1
+
+    def probe_header(self, candidate, title):
+        return None
+
+
+class FakeImporter:
+    def __init__(self, store):
+        self.store, self.ran, self.fail, self.purged = store, [], False, 0
+
+    def run(self, download_id):
+        self.ran.append(download_id)
+        if self.fail:
+            raise RuntimeError("boom")
+        self.store.update("downloads", download_id, {"state": "imported"})
+
+    def purge_undo(self):
+        self.purged += 1
+
+
+class FakeLibrary:
+    def __init__(self):
+        self.syncs = 0
+
+    def sync(self):
+        self.syncs += 1
+
+
+class FakeTmdb:
+    def movie(self, tmdb_id):
+        return {"tmdb_id": tmdb_id, "imdb_id": "tt1", "name": "Meet the Parents", "original_name": "Meet the Parents",
+                "original_language": "english", "year": 2000, "names": ["Meet the Parents", "Mon beau-père et moi"],
+                "status": "Released", "release_date": "2001-01-01"}
+
+    def tv(self, tmdb_id):
+        return {"tmdb_id": tmdb_id, "imdb_id": "tt2", "name": "Show", "original_name": "Show", "original_language": "english",
+                "year": 2020, "names": ["Show"], "status": "Returning Series", "release_date": None,
+                "seasons": [{"season": 1, "episodes": [{"episode": 1, "name": "A", "air_date": "2020-01-01"},
+                                                       {"episode": 2, "name": "B", "air_date": "2020-01-08"}]},
+                            {"season": 2, "episodes": [{"episode": 1, "name": "C", "air_date": "2021-01-01"}]}]}
+
+
+def result(title, seeders=10, size=8 * GB, hash_=None):
+    return {"title": title, "indexer": "PUB", "seeders": seeders, "size": size, "guid": title, "infoHash": hash_ or title[:40],
+            "downloadUrl": "http://x/" + title}
+
+
+class Base(unittest.TestCase):
+    def build(self, results=(), **conf):
+        self.clock = Clock()
+        self.store = Store(":memory:")
+        self.conf = config.Conf(**{"max_downloads": 3, "max_attempts": 4, **conf})
+        self.prowlarr = FakeProwlarr(results)
+        self.dl = FakeDownloads(self.store)
+        self.searcher = Searcher(self.conf, self.store, self.prowlarr, None, self.dl, fetch_torrent=lambda r: None, clock=self.clock)
+        self.importer, self.library = FakeImporter(self.store), FakeLibrary()
+        self.sched = Scheduler(self.conf, self.store, self.searcher, self.dl, self.importer, self.library,
+                               tmdb=FakeTmdb(), clock=self.clock)
+
+    def movie(self, name="Movie", year=2000, wanted=1, release_date=None, tmdb_id=None):
+        return self.store.upsert_title({"kind": "movie", "tmdb_id": tmdb_id or abs(hash(name)) % 10000, "name": name,
+                                        "original_language": "english", "year": year, "names": [name], "wanted": wanted,
+                                        "release_date": release_date, "source": "request"})
+
+    def movie_result(self, name="Movie", year=2000, grp="GRP", **kw):
+        return result(f"{name}.{year}.1080p.BluRay.x264-{grp}", **kw)
+
+    def schedule(self, tid, season=MOVIE, episode=MOVIE):
+        return self.store.one("SELECT * FROM schedule WHERE title_id=? AND season=? AND episode=?", (tid, season, episode))
+
+    def add_file(self, tid, ep_id, tier, name="old"):
+        return self.store.insert("files", {"title_id": tid, "episode_id": ep_id, "path": f"/lib/{name}{tid}{ep_id}.mkv",
+                                           "scene_name": name, "streams": {"audio": ["english"], "subs": []}, "tier": tier,
+                                           "state": "current", "origin": "library"})
+
+
+class Tick(Base):
+    def test_missing_movie_is_searched_and_started(self):
+        self.build([self.movie_result()])
+        tid = self.movie()
+        done = self.sched.tick()
+        self.assertEqual((done["searched"], done["started"]), (1, 1))
+        self.assertEqual(self.dl.polls, 1)
+        self.assertEqual(self.dl.started[0][:2], (tid, []))
+        row = self.schedule(tid)
+        self.assertEqual(row["last_outcome"], "downloading")
+        # a download is running: the next tick leaves the item alone, even after next_at
+        self.clock.t += timedelta(hours=3)
+        self.sched.tick()
+        self.assertEqual(self.prowlarr.calls, 1)
+
+    def test_not_wanted_is_not_searched(self):
+        self.build([self.movie_result()])
+        self.movie(wanted=0)
+        self.assertEqual(self.sched.tick()["searched"], 0)
+
+    def test_unreleased_movie_waits_for_release_date(self):
+        self.build([self.movie_result()])
+        self.movie(release_date="2026-11-10")
+        self.assertEqual(self.sched.tick()["searched"], 0)
+        self.clock.t = datetime(2026, 11, 10, 1, tzinfo=timezone.utc)
+        self.assertEqual(self.sched.tick()["searched"], 1)
+
+    def test_episode_waits_six_hours_after_air_date(self):
+        self.build([result("Show.S01E01.1080p.WEB.h264-GRP", hash_="s1")])
+        tid = self.store.upsert_title({"kind": "series", "tmdb_id": 7, "name": "Show", "original_language": "english",
+                                       "names": ["Show"], "wanted": 1, "source": "request"})
+        self.store.upsert_episode(tid, 1, 1, {"air_date": "2026-11-05", "wanted": 1})  # midnight + 6 h = 06:00, clock 12:00
+        self.store.upsert_episode(tid, 1, 2, {"air_date": "2026-11-06", "wanted": 1})
+        self.assertEqual(self.sched.tick()["searched"], 1)
+        self.assertIsNone(self.schedule(tid, 1, 2))
+
+    def test_max_downloads(self):
+        self.build([self.movie_result("A"), self.movie_result("B")], max_downloads=1)
+        a, b = self.movie("A"), self.movie("B")
+        done = self.sched.tick()
+        self.assertEqual(done["started"], 1)
+        self.assertEqual(len(self.dl.started), 1)
+        self.assertEqual(self.sched.tick()["started"], 0)
+        self.assertTrue(a and b)
+
+    def test_backoff_ladder_and_nothing_better(self):
+        self.build([])  # no results
+        tid = self.movie()
+        delays = []
+        for _ in range(5):
+            self.sched.tick()
+            row = self.schedule(tid)
+            delays.append(parse_time(row["next_at"]) - self.clock.t)
+            self.assertEqual(row["last_outcome"], "no-results")
+            self.clock.t = parse_time(row["next_at"])
+        self.assertEqual(delays, [timedelta(hours=1), timedelta(hours=6), timedelta(days=1), timedelta(days=7), timedelta(days=7)])
+        self.assertEqual(self.schedule(tid)["attempts"], 5)
+
+    def test_not_due_before_next_at(self):
+        self.build([])
+        self.movie()
+        self.sched.tick()
+        self.clock.t += timedelta(minutes=59)
+        self.assertEqual(self.sched.tick()["searched"], 0)
+        self.clock.t += timedelta(minutes=2)
+        self.assertEqual(self.sched.tick()["searched"], 1)
+
+    def test_tier_1_is_not_due(self):
+        self.build([self.movie_result()])
+        tid = self.movie()
+        self.add_file(tid, None, 1)
+        self.assertEqual(self.sched.tick()["searched"], 0)
+
+    def test_upgrade_started_when_expected_better(self):
+        self.build([self.movie_result()])
+        tid = self.movie()
+        self.add_file(tid, None, 6)
+        done = self.sched.tick()
+        self.assertEqual(done["started"], 1)
+        self.assertEqual(self.dl.started[0][1], [])
+        self.assertEqual(self.store.one("SELECT purpose FROM downloads")["purpose"], "upgrade")
+
+    def test_nothing_better_is_thirty_days(self):
+        self.build([self.movie_result()])  # a plain BluRay title is expected at T3 or worse
+        tid = self.movie()
+        self.add_file(tid, None, 2)
+        done = self.sched.tick()
+        self.assertEqual((done["searched"], done["started"]), (1, 0))
+        row = self.schedule(tid)
+        self.assertEqual((row["last_outcome"], parse_time(row["next_at"]) - self.clock.t), ("nothing-better", timedelta(days=30)))
+
+    def test_dry_run_backs_off(self):
+        self.build([self.movie_result()])
+        self.dl.dry = True
+        tid = self.movie()
+        done = self.sched.tick()
+        self.assertEqual(done["started"], 0)
+        row = self.schedule(tid)
+        self.assertEqual((row["last_outcome"], row["attempts"], parse_time(row["next_at"]) - self.clock.t),
+                         ("dry-run", 1, timedelta(hours=1)))
+        self.assertEqual(self.store.one("SELECT outcome FROM searches")["outcome"], "dry-run")
+
+    def test_tick_never_raises(self):
+        self.build([self.movie_result("A"), self.movie_result("B")])
+        a, b = self.movie("A"), self.movie("B")
+        real = self.searcher.decide
+
+        def decide(tid, *args, **kw):
+            if tid == a:
+                raise RuntimeError("bad item")
+            return real(tid, *args, **kw)
+        self.searcher.decide = decide
+        self.dl.poll = lambda: (_ for _ in ()).throw(RuntimeError("deluge down"))
+        done = self.sched.tick()
+        self.assertEqual(done["started"], 1)
+        self.assertEqual(self.schedule(a)["last_outcome"], "error")
+        self.assertTrue(b)
+
+    def test_housekeeping(self):
+        self.build([])
+        self.sched.tick()
+        self.assertEqual((self.library.syncs, self.importer.purged), (0, 0))
+        self.clock.t += timedelta(hours=6, minutes=1)
+        self.sched.tick()
+        self.assertEqual(self.library.syncs, 1)
+        self.clock.t += timedelta(days=1)
+        self.sched.tick()
+        self.assertEqual(self.importer.purged, 1)
+
+
+class Season(Base):
+    def test_pack_download_covers_all_missing_episodes(self):
+        self.build([result("Show.S01.1080p.WEB.h264-GRP", size=6 * GB, hash_="pack"),
+                    result("Show.S01E01.1080p.WEB.h264-GRP", size=1 * GB, hash_="e1")])
+        tid = self.store.upsert_title({"kind": "series", "tmdb_id": 7, "name": "Show", "original_language": "english",
+                                       "names": ["Show"], "wanted": 1, "source": "request"})
+        ids = [self.store.upsert_episode(tid, 1, e, {"air_date": "2020-01-01", "wanted": 1}) for e in (1, 2, 3)]
+        done = self.sched.tick()
+        self.assertEqual((done["searched"], done["started"]), (1, 1))
+        self.assertEqual(self.dl.started[0][1], ids)
+        self.assertEqual(self.prowlarr.calls, 1)
+        for e in (1, 2, 3):
+            self.assertEqual(self.schedule(tid, 1, e)["last_outcome"], "downloading")
+
+
+class Retry(Base):
+    def setUp(self):
+        self.build([self.movie_result(grp=g, hash_=g * 8, seeders=20 - i) for i, g in enumerate(("AAA", "BBB", "CCC", "DDD", "EEE"))],
+                   max_attempts=3)
+        self.tid = self.movie()
+
+    def kill(self, state="rejected"):
+        d = self.store.one("SELECT id FROM downloads WHERE state='downloading' ORDER BY id DESC")
+        self.store.update("downloads", d["id"], {"state": state})
+
+    def test_next_candidate_then_backoff(self):
+        self.sched.tick()
+        self.assertEqual(len(self.dl.started), 1)
+        self.kill()
+        done = self.sched.tick()
+        self.assertEqual((done["retried"], len(self.dl.started)), (1, 2))
+        self.assertEqual(self.prowlarr.calls, 1)  # same search
+        self.assertNotEqual(self.dl.started[0][2], self.dl.started[1][2])
+        self.kill("failed")
+        self.sched.tick()
+        self.assertEqual(len(self.dl.started), 3)
+        self.kill()
+        self.sched.tick()  # max_attempts (3) reached: back off instead
+        self.assertEqual(len(self.dl.started), 3)
+        row = self.schedule(self.tid)
+        self.assertEqual((row["last_outcome"], parse_time(row["next_at"]) - self.clock.t), ("exhausted", timedelta(hours=1)))
+        # after the backoff a new search starts afresh
+        self.clock.t += timedelta(hours=1, minutes=1)
+        self.sched.tick()
+        self.assertEqual(self.prowlarr.calls, 2)
+        self.assertEqual(len(self.dl.started), 4)
+
+    def test_removed_by_user_is_not_retried(self):
+        self.sched.tick()
+        self.kill("removed")
+        self.assertEqual(self.sched.tick()["retried"], 0)
+
+    def test_stalled_removal_is_retried(self):
+        self.sched.tick()
+        d = self.store.one("SELECT id FROM downloads")
+        self.store.update("downloads", d["id"], {"state": "removed", "error": "stalled"})
+        self.assertEqual(self.sched.tick()["retried"], 1)
+
+
+class Importing(Base):
+    def test_completed_download_is_imported_and_upgrade_scheduled(self):
+        self.build([])
+        tid = self.movie()
+        did = self.store.insert("downloads", {"title_id": tid, "episode_ids": [], "search_id": None, "purpose": "missing",
+                                              "release": {}, "state": "completed", "added_at": "2026-11-05T00:00:00+00:00"})
+        self.add_file(tid, None, 3)  # what the importer would have left
+        done = self.sched.tick()
+        self.assertEqual((self.importer.ran, done["imported"]), ([did], 1))
+        self.assertEqual(self.schedule(tid)["last_outcome"], "no-results")  # tier 3: upgrade search ran at once
+
+    def test_import_error_marks_failed_and_continues(self):
+        self.build([])
+        tid = self.movie(wanted=0)
+        self.importer.fail = True
+        did = self.store.insert("downloads", {"title_id": tid, "episode_ids": [], "purpose": "missing", "release": {},
+                                              "state": "completed", "added_at": "2026-11-05T00:00:00+00:00"})
+        self.sched.tick()
+        d = self.store.get("downloads", did)
+        self.assertEqual(d["state"], "failed")
+        self.assertIn("boom", d["error"])
+
+
+class Request(Base):
+    def test_movie(self):
+        self.build()
+        t = self.sched.request("movie", 55, None, "alice")
+        self.assertEqual((t["kind"], t["name"], t["wanted"], t["source"], t["requested_by"]), ("movie", "Meet the Parents", 1, "request", "alice"))
+        self.assertEqual(t["names"], ["Meet the Parents", "Mon beau-père et moi"])
+        row = self.schedule(t["id"])
+        self.assertEqual(parse_time(row["next_at"]), self.clock.t)
+        ev = self.store.q("SELECT * FROM events WHERE kind='requested'")
+        self.assertEqual((len(ev), ev[0]["title_id"], ev[0]["data"]["tmdbId"]), (1, t["id"], 55))
+        again = self.sched.request("movie", 55)
+        self.assertEqual(again["id"], t["id"])
+
+    def test_series_all_seasons(self):
+        self.build()
+        t = self.sched.request("series", 66)
+        eps = self.store.q("SELECT season, episode, wanted, air_date, name FROM episodes WHERE title_id=? ORDER BY season, episode", (t["id"],))
+        self.assertEqual([(e["season"], e["episode"], e["wanted"]) for e in eps], [(1, 1, 1), (1, 2, 1), (2, 1, 1)])
+        self.assertEqual(eps[1]["air_date"], "2020-01-08")
+        self.assertEqual(self.store.one("SELECT COUNT(*) n FROM schedule")["n"], 3)
+
+    def test_series_some_seasons(self):
+        self.build()
+        t = self.sched.request("series", 66, [2])
+        eps = self.store.q("SELECT season, wanted FROM episodes WHERE title_id=? ORDER BY season, episode", (t["id"],))
+        self.assertEqual([(e["season"], e["wanted"]) for e in eps], [(1, 0), (1, 0), (2, 1)])
+        self.assertIsNone(self.schedule(t["id"], 1, 1))
+        self.assertIsNotNone(self.schedule(t["id"], 2, 1))
+        self.sched.request("series", 66, [1])  # asking another season later keeps season 2
+        eps = self.store.q("SELECT wanted FROM episodes WHERE title_id=?", (t["id"],))
+        self.assertEqual([e["wanted"] for e in eps], [1, 1, 1])
+
+
+if __name__ == "__main__":
+    unittest.main()

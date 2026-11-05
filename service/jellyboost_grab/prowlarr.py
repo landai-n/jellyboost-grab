@@ -1,0 +1,108 @@
+"""Prowlarr search (API v1): one query per distinct title, results deduplicated."""
+from __future__ import annotations
+
+import json
+import logging
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+from .deluge import ClientError, fetch_release, read_api_key
+
+from .choose import Target
+from .release import norm
+
+log = logging.getLogger("jellyboost-grab.prowlarr")
+
+MOVIES, TV = 2000, 5000
+MAX_QUERIES = 3
+
+
+class Prowlarr:
+    def __init__(self, url: str, config_xml: str, gap: float = 15, timeout: int = 90,
+                 sleep=time.sleep, clock=time.monotonic):
+        self.url, self.config_xml, self.gap, self.timeout = url.rstrip("/"), config_xml, gap, timeout
+        self._sleep, self._clock = sleep, clock
+        self._key: str | None = None
+        self._lock = threading.Lock()
+        self._last: float | None = None
+
+    @property
+    def key(self) -> str:
+        if self._key is None:
+            self._key = read_api_key(self.config_xml)
+        return self._key
+
+    def _get(self, path: str) -> object:
+        req = urllib.request.Request(f"{self.url}/api/v1/{path}", headers={"X-Api-Key": self.key})
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as r:
+                return json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            if e.code == 401:
+                self._key = None
+            raise ClientError(f"prowlarr {path.split('?')[0]}: HTTP {e.code}") from e
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError) as e:
+            raise ClientError(f"prowlarr {path.split('?')[0]}: {e}") from e
+
+    def ping(self) -> bool:
+        try:
+            self._get("system/status")
+            return True
+        except ClientError:
+            return False
+
+    def search(self, query: str, categories: list[int]) -> list[dict]:
+        cats = "&".join(f"categories={c}" for c in categories)
+        path = f"search?query={urllib.parse.quote(query)}&type=search&{cats}&limit=200"
+        with self._lock:  # searches are spaced out, whoever asks
+            if self._last is not None:
+                wait = self.gap - (self._clock() - self._last)
+                if wait > 0:
+                    self._sleep(wait)
+            try:
+                out = self._get(path)
+            finally:
+                self._last = self._clock()
+        return out if isinstance(out, list) else []
+
+    def search_target(self, target: Target) -> list[dict]:
+        queries: dict[str, str] = {}
+        for name in target.names:
+            queries.setdefault(norm(name), name)
+        queries.pop("", None)
+        cats = [MOVIES if target.kind == "movie" else TV]
+        seen: set[str] = set()
+        out: list[dict] = []
+        failed = 0
+        picked = list(queries.values())[:MAX_QUERIES]
+        for q in picked:
+            try:
+                results = self.search(q, cats)
+            except ClientError as e:
+                failed += 1
+                log.warning("search %r: %s", q, e)
+                continue
+            for r in results:
+                key = r.get("infoHash") or r.get("guid") or r.get("title")
+                if key and key not in seen:
+                    seen.add(key)
+                    out.append(r)
+        if picked and failed == len(picked):
+            raise ClientError("every Prowlarr search failed")
+        return out
+
+
+def torrent_bytes(result: dict) -> bytes | None:
+    """The .torrent of a result; None for magnets and failures."""
+    url = result.get("downloadUrl")
+    if not url:
+        return None
+    try:
+        got = fetch_release(url)
+    except ClientError as e:
+        log.debug("torrent %s: %s", result.get("title"), e)
+        return None
+    return got if isinstance(got, bytes) and got[:1] == b"d" else None

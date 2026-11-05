@@ -1,0 +1,198 @@
+"""arr-align on synthetic media. Runs inside the image (jellyboost-align):
+
+  docker run --rm --entrypoint python3 jellyboost-align -m unittest discover -s /opt/arr-align/test -v
+"""
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+import numpy as np
+
+from arr_align import dub, media, subs, synth, thresholds
+
+T = thresholds.load()
+
+
+class Synthetic(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.dir = tempfile.mkdtemp(prefix="arr-align-test-")
+        cls.m = synth.make_set(cls.dir, 420.0, 1)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.dir, ignore_errors=True)
+
+    def out(self, name):
+        return os.path.join(self.dir, name)
+
+    # ---------------------------------------------------------------- dubs
+    def test_same_cut_with_offset_is_merged(self):
+        v = dub.dub_check(self.m["kept"], self.m["multi_offset"], T, "eng", "fre")
+        self.assertTrue(v["ok"], v.get("reason"))
+        self.assertEqual((v["shape"]["shape"], v["decision"]), ("flat", "merge"))
+        self.assertTrue(v["sameLanguage"])  # measured against the release's own English track
+        self.assertAlmostEqual(v["offset"], 3.2, delta=0.02)
+        m = dub.dub_merge(self.m["kept"], self.m["multi_offset"], self.out("merged.mkv"), T, "eng", "fre", v["offset"])
+        self.assertTrue(m["ok"], m.get("reason"))
+        self.assertLessEqual(m["check"]["worst"], T["merged_tolerance_s"])
+        a = media.streams(media.probe(self.out("merged.mkv")), "audio")
+        self.assertEqual([x["lang"] for x in a], ["eng", "fre"])
+
+    def test_vf_only_dub_lines_up_through_music_and_effects(self):
+        v = dub.dub_check(self.m["kept"], self.m["vf_offset"], T, "eng", "fre")
+        self.assertTrue(v["ok"], v.get("reason"))
+        self.assertFalse(v["sameLanguage"])
+        self.assertAlmostEqual(v["offset"], -1.5, delta=0.02)
+        m = dub.dub_merge(self.m["kept"], self.m["vf_offset"], self.out("merged-vf.mkv"), T, "eng", "fre", v["offset"])
+        self.assertTrue(m["ok"], m.get("reason"))
+
+    def test_different_cut_is_rejected(self):
+        v = dub.dub_check(self.m["kept"], self.m["vf_cut"], T, "eng", "fre")
+        self.assertFalse(v["ok"])
+        self.assertEqual(v["shape"]["shape"], "steps")
+        self.assertIn("different cut", v["reason"])
+
+    def test_pal_is_stretched_then_accepted_only_if_flat(self):
+        v = dub.dub_check(self.m["kept"], self.m["vf_pal"], T, "eng", "fre")
+        self.assertTrue(v["ok"], v.get("reason"))
+        self.assertNotEqual(v["shape"]["shape"], "flat")       # as downloaded: not flat
+        self.assertEqual(v["decision"], "stretch-merge")
+        self.assertAlmostEqual(v["ratio"], (24000 / 1001) / 25, delta=T["ratio_tolerance"])
+        self.assertEqual(v["stretched"][v["stretch"]]["shape"], "flat")  # measured again after stretching
+        m = dub.dub_merge(self.m["kept"], self.m["vf_pal"], self.out("merged-pal.mkv"), T, "eng", "fre",
+                          v["offset"], v["ratio"], v["stretch"], v["sampleRate"])
+        self.assertTrue(m["ok"], m.get("reason"))
+        # PAL and a cut scene: stretching cannot make it flat
+        v2 = dub.dub_check(self.m["kept"], self.m["vf_pal_cut"], T, "eng", "fre")
+        self.assertFalse(v2["ok"])
+
+    def test_quiet_film_has_too_few_windows(self):
+        v = dub.dub_check(self.m["quiet_kept"], self.m["quiet_vf"], T, "eng", "fre")
+        self.assertFalse(v["ok"])
+        self.assertEqual(v["shape"]["shape"], "too-few")
+
+    def test_merged_file_with_a_planted_100ms_error_is_caught(self):
+        good = dub.dub_check(self.m["kept"], self.m["vf_offset"], T, "eng", "fre")["offset"]
+        track = self.out("fre.mka")
+        media.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", self.m["vf_offset"], "-map", "0:a:0", "-c", "copy", track])
+        bad = self.out("planted.mkv")
+        media.run(["mkvmerge", "-q", "-o", bad, self.m["kept"], "--sync", f"0:{int(round(-good * 1000)) + 100}", track])
+        c = dub.merged_check(bad, T, 0, 1)
+        self.assertFalse(c["ok"])
+        self.assertAlmostEqual(c["median"], 0.1, delta=0.01)
+        # the same through dub-merge: the output is removed
+        m = dub.dub_merge(self.m["kept"], self.m["vf_offset"], self.out("planted2.mkv"), T, "eng", "fre", good - 0.1)
+        self.assertFalse(m["ok"])
+        self.assertFalse(os.path.exists(self.out("planted2.mkv")))
+
+    def test_merged_dub_must_be_as_long_as_the_video(self):
+        short = self.out("short.mka")
+        media.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", self.m["kept"], "-map", "0:a:0", "-t", "300",
+                   "-c:a", "ac3", short])
+        media.run(["mkvpropedit", short, "--edit", "track:a1", "--set", "language=fre"])
+        m = dub.dub_merge(self.m["kept"], short, self.out("short.mkv"), T, "eng", "fre", 0.0)
+        self.assertFalse(m["ok"])
+        self.assertIn("ends at", m["reason"])
+
+    # ---------------------------------------------------------------- subtitles
+    def check(self, sub, ref=True, align=False, video=None):
+        return subs.subs_align(video or self.m["kept"], sub, self.out("aligned.srt") if align else None, T,
+                               ref=self.m["en"] if ref else None, lang="fre", check_only=not align, no_ref=not ref)
+
+    def test_correct_subtitle_passes_the_checks(self):
+        v = self.check(self.m["fr"])
+        self.assertTrue(v["ok"], v.get("reason"))
+
+    def test_subtitle_two_seconds_off_is_rejected(self):
+        v = self.check(self.m["fr_2s"])
+        self.assertFalse(v["ok"])
+        self.assertFalse(v["checks"]["pairing"]["ok"])
+        self.assertFalse(v["checks"]["speech"]["ok"])
+        v = self.check(self.m["fr_2s"], ref=False)  # no existing subtitle: speech alone still rejects it
+        self.assertFalse(v["ok"])
+
+    def test_subtitle_from_the_wrong_episode_is_rejected(self):
+        for ref in (True, False):
+            self.assertFalse(self.check(self.m["fr_other"], ref=ref)["ok"])
+            self.assertFalse(self.check(self.m["fr_other"], ref=ref, align=True)["ok"], f"aligned, ref={ref}")
+
+    def test_lined_up_subtitles_are_accepted_close_to_the_truth(self):
+        truth = subs.parse_srt(self.m["fr"])
+        for sub in (self.m["fr_2s"], self.m["fr_pal"]):
+            for ref in (True, False):
+                v = self.check(sub, ref=ref, align=True)
+                self.assertTrue(v["ok"], f"{sub} ref={ref}: {v.get('reason')}")
+                self.assertEqual(v["method"], "alass" if ref else "ffsubsync")
+                got = subs.parse_srt(self.out("aligned.srt"))
+                err = np.median([abs(a["start"] - b["start"]) for a, b in zip(got, truth)])
+                self.assertLess(err, 0.15, f"{sub} ref={ref}")
+
+    def test_embedded_subtitle_is_the_reference(self):
+        v = subs.subs_align(self.m["kept_subs"], self.m["fr_2s"], self.out("emb.srt"), T, lang="fre")
+        self.assertTrue(v["ok"], v.get("reason"))
+        self.assertEqual((v["method"], v["reference"]), ("alass", "embedded"))
+
+    def test_cli_prints_one_json_verdict(self):
+        p = subprocess.run(["python3", "-m", "arr_align", "dub-check", "--kept", self.m["quiet_kept"], "--dub",
+                            self.m["quiet_vf"], "--ref-lang", "eng", "--dub-lang", "fre"], capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        import json
+        v = json.loads(p.stdout)
+        self.assertEqual((v["ok"], v["decision"]), (False, "reject"))
+        self.assertIn("usable", v["curve"])  # the long per-window curve is summarised
+        p = subprocess.run(["python3", "-m", "arr_align", "dub-check", "--kept", "/nope.mkv", "--dub", "/nope2.mkv"],
+                           capture_output=True, text=True)
+        self.assertEqual(p.returncode, 2)
+
+
+class Pure(unittest.TestCase):
+    def curve(self, pts, dur=3600.0):
+        return {"duration": dur, "windows": [{"t": t, "offset": o, "usable": o is not None} for t, o in pts]}
+
+    def test_classify(self):
+        ts = np.arange(20, 3600, 30.0)
+        flat = self.curve([(t, 1.0 + 0.005 * np.sin(t)) for t in ts])
+        self.assertEqual(dub.classify(flat, T)["shape"], "flat")
+        q = 24 / (24000 / 1001)
+        slope = self.curve([(t, 0.5 + (q - 1) * t) for t in ts])
+        s = dub.classify(slope, T)
+        self.assertEqual(s["shape"], "slope")
+        self.assertAlmostEqual(s["knownRatio"], q, places=5)
+        odd = self.curve([(t, 0.5 + 0.0031 * t) for t in ts])
+        self.assertEqual(dub.classify(odd, T)["shape"], "drift")
+        steps = self.curve([(t, 0.0 if t < 1800 else 12.0) for t in ts])
+        self.assertEqual(dub.classify(steps, T)["shape"], "steps")
+        few = self.curve([(t, 1.0 if i % 10 == 0 else None) for i, t in enumerate(ts)])
+        self.assertEqual(dub.classify(few, T)["shape"], "too-few")
+        half = self.curve([(t, 1.0 if t < 1800 else None) for t in ts])  # flat, but half the film is unknown
+        self.assertNotEqual(dub.classify(half, T)["shape"], "flat")
+
+    def test_srt_round_trip_and_pairing(self):
+        d = tempfile.mkdtemp()
+        try:
+            p = os.path.join(d, "a.srt")
+            with open(p, "w", encoding="cp1252") as f:
+                f.write("1\r\n00:00:01,5 --> 00:00:02,000\r\nCafé\r\n\r\n2\r\n00:01:00,250 --> 00:01:01,000\r\nb\r\n")
+            lines = subs.parse_srt(p)
+            self.assertEqual([x["start"] for x in lines], [1.5, 60.25])
+            self.assertEqual(lines[0]["text"], "Café")
+            subs.write_srt(lines, p)
+            self.assertEqual(subs.parse_srt(p), lines)
+            ref = [{"start": 1.6, "end": 2}, {"start": 61.5, "end": 62}]
+            self.assertEqual(subs.pairing(lines, ref, T)["pairs"], 1)
+        finally:
+            shutil.rmtree(d)
+
+    def test_thresholds_override(self):
+        os.environ["ARR_ALIGN_THRESHOLDS"] = '{"flat_tolerance_s": 0.01}'
+        try:
+            self.assertEqual(thresholds.load()["flat_tolerance_s"], 0.01)
+        finally:
+            del os.environ["ARR_ALIGN_THRESHOLDS"]
+
+
+if __name__ == "__main__":
+    unittest.main()

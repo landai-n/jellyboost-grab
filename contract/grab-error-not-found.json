@@ -1,0 +1,13 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/titles/9999",
+    "auth": "bearer"
+  },
+  "response": {
+    "status": 404,
+    "body": {
+      "error": "no title 9999"
+    }
+  }
+}
