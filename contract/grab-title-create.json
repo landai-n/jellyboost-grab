@@ -24,6 +24,8 @@
       "available": true,
       "wanted": true,
       "source": "request",
+      "addedAt": "2026-11-05T09:43:05+00:00",
+      "requestedBy": "alice",
       "hasFile": false,
       "tier": null,
       "tierLabel": null,

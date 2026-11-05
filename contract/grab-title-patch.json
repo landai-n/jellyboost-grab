@@ -22,6 +22,8 @@
       "available": true,
       "wanted": false,
       "source": "library",
+      "addedAt": "2026-11-05T09:43:05+00:00",
+      "requestedBy": null,
       "hasFile": true,
       "tier": 2,
       "tierLabel": "T2",
@@ -50,7 +52,10 @@
               "english"
             ],
             "state": "current",
-            "measuredAt": "2026-11-05T09:16:57+00:00"
+            "measuredAt": "2026-11-05T09:43:05+00:00",
+            "episodeId": 1,
+            "origin": "library",
+            "replacedAt": null
           }
         },
         {
@@ -94,7 +99,7 @@
           "title": "Beta S01E01 1080p WEB h264-GRACE",
           "indexer": "PrivateTracker",
           "state": "downloading",
-          "progress": 0.425,
+          "progress": 42.5,
           "size": 943718400,
           "sizeLeft": 542638080,
           "rate": 2000000.0,
@@ -102,7 +107,7 @@
           "expectedTier": 2,
           "expectedTierLabel": "T2",
           "searchId": 1,
-          "addedAt": "2026-11-05T09:16:57+00:00",
+          "addedAt": "2026-11-05T09:43:05+00:00",
           "error": null
         }
       ],

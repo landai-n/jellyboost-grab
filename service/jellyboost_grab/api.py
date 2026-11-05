@@ -42,7 +42,8 @@ def file_summary(f: dict, conf: Conf) -> dict:
     return {"id": f["id"], "path": conf.jellyfin_path(f["path"]), "size": f.get("size"),
             "sceneName": f.get("scene_name"), "streams": _dict(f.get("streams")), "tier": f.get("tier"),
             "tierLabel": tiers.label(f.get("tier")), "covers": f.get("covers"), "state": f["state"],
-            "measuredAt": f.get("measured_at")}
+            "measuredAt": f.get("measured_at"), "episodeId": f.get("episode_id"), "origin": f.get("origin"),
+            "replacedAt": f.get("replaced_at")}
 
 
 def is_aired(air_date: str | None, today: str) -> bool:
@@ -64,7 +65,7 @@ def title_summary(t: dict, agg: dict, today: str) -> dict:
     return {"id": t["id"], "kind": t["kind"], "tmdbId": t["tmdb_id"], "imdbId": t.get("imdb_id"), "name": t["name"],
             "year": t.get("year"), "originalLanguage": t.get("original_language"), "status": t.get("status"),
             "releaseDate": t.get("release_date"), "available": available, "wanted": bool(t.get("wanted")),
-            "source": t["source"], "hasFile": bool(files.get("n")), "tier": tier,
+            "source": t["source"], "addedAt": t.get("added_at"), "requestedBy": t.get("requested_by"), "hasFile": bool(files.get("n")), "tier": tier,
             "tierLabel": tiers.label(tier) if files.get("n") else None, "episodes": counts,
             "searching": bool(agg.get("searching")), "downloading": bool(agg.get("downloads"))}
 
@@ -87,10 +88,10 @@ def episode_json(e: dict, file: dict | None) -> dict:
 
 
 def _progress(d: dict) -> float:
+    """Percentage 0-100. The store keeps the ratio 0-1 (downloads.poll divides Deluge's 0-100 by 100)."""
     if d["state"] in ("completed", "importing", "imported"):
-        return 1.0
-    p = d.get("progress") or 0
-    return round(p / 100 if p > 1 else p, 4)
+        return 100.0
+    return round(min(max(float(d.get("progress") or 0), 0.0), 1.0) * 100, 2)
 
 
 def download_json(d: dict) -> dict:
@@ -99,7 +100,7 @@ def download_json(d: dict) -> dict:
     progress, size = _progress(d), d.get("size")
     return {"id": d["id"], "titleId": d["title_id"], "episodeIds": d.get("episode_ids") or [], "purpose": d["purpose"],
             "title": rel.get("title"), "indexer": d.get("indexer"), "state": d["state"], "progress": progress,
-            "size": size, "sizeLeft": None if size is None else int(size * (1 - progress)), "rate": d.get("rate"),
+            "size": size, "sizeLeft": None if size is None else max(size - int(size * progress / 100), 0), "rate": d.get("rate"),
             "eta": d.get("eta"), "expectedTier": exp.get("likelyTier"), "expectedTierLabel": exp.get("likelyLabel"),
             "searchId": d.get("search_id"), "addedAt": d.get("added_at"), "error": d.get("error")}
 
@@ -112,10 +113,10 @@ def search_summary(s: dict) -> dict:
             "candidates": len(dec.get("candidates") or []), "pick": pick.get("title") if pick else None}
 
 
-def search_json(s: dict) -> dict:
-    """The summary plus the stored decision (target, candidates, counts, pick, plan…)."""
+def search_json(s: dict, download_id: int | None = None) -> dict:
+    """The summary plus the stored decision (target, candidates, counts, pick, plan…) and the download started from it (or null)."""
     dec = s.get("decision") if isinstance(s.get("decision"), dict) else {}
-    return {**search_summary(s), **dec} | {"id": s["id"]}
+    return {**search_summary(s), **dec} | {"id": s["id"], "downloadId": download_id}
 
 
 def event_json(e: dict) -> dict:
@@ -398,7 +399,7 @@ class Api:
         if episode is not None and season is None:
             raise ApiError(400, "episode needs a season")
         found = self.searcher.decide(title_id, season=season, episode=episode, reason="manual")
-        out = search_json(found)
+        out = search_json(found, self._search_download(found["id"]))
         if b.get("download"):
             if self.conf.dry_run:
                 out["dryRun"] = True
@@ -407,15 +408,24 @@ class Api:
                 out["downloadId"] = started["downloadId"] if started else None
         return out
 
+    def _search_download(self, search_id: int) -> int | None:
+        """The newest download started from this search."""
+        row = self.store.one("SELECT id FROM downloads WHERE search_id=? ORDER BY id DESC LIMIT 1", (search_id,))
+        return row["id"] if row else None
+
     def title_files(self, title_id, q, b) -> list[dict]:
         self._title_row(title_id)
         return [file_summary(f, self.conf) for f in self.store.q(
-            "SELECT * FROM files WHERE title_id=? AND state IN ('current','replaced')"
+            "SELECT * FROM files WHERE title_id=? AND state IN ('current','replaced','archived')"
             " ORDER BY episode_id, state, id", (title_id,))]
 
     def title_rescan(self, title_id, q, b) -> dict:
         t = self._title_row(title_id)
         done = gone = 0
+        try:  # files that came back (restored from the archive) are picked up first, from Jellyboost's view
+            self.library.sync_title(title_id)
+        except Exception as e:  # noqa: BLE001
+            log.warning("rescan of title %s: Jellyboost sync failed: %s", title_id, e)
         for f in self.store.q("SELECT * FROM files WHERE title_id=? AND state='current'", (title_id,)):
             if not os.path.exists(f["path"]):
                 self.store.update("files", f["id"], {"state": "deleted"})
@@ -444,7 +454,7 @@ class Api:
         s = self.store.get("searches", search_id)
         if not s:
             raise ApiError(404, f"no search {search_id}")
-        return search_json(s)
+        return search_json(s, self._search_download(search_id))
 
     def file_delete(self, file_id, q, b) -> dict:
         f = self.store.get("files", file_id)

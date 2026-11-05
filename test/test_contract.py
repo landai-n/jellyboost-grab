@@ -139,7 +139,7 @@ class World(test_api.Case):
         self.search_row = self.searcher.decide(self.series_id, season=1, episode=2, reason="manual")
         self.dl_id = self.store.insert("downloads", {
             "title_id": self.series_id, "episode_ids": [self.eps[1]], "purpose": "missing", "indexer": "PrivateTracker",
-            "release": {"title": GRACE}, "state": "downloading", "progress": 42.5, "size": 900 * 1024 * 1024,
+            "release": {"title": GRACE}, "state": "downloading", "progress": 0.425, "size": 900 * 1024 * 1024,
             "rate": 2_000_000, "eta": 300, "expected": {"likelyTier": 2, "likelyLabel": "T2"},
             "search_id": self.search_row["id"], "added_at": st.now()})
         self.store.bump("group:BYOR", grabbed=2, imported=1)
@@ -261,6 +261,18 @@ def run(world, name):
 
 
 # ---------------------------------------------------------------- tests
+class FixtureShape(unittest.TestCase):
+    def test_every_fixture_is_request_and_response(self):
+        names = [n for n in os.listdir(CONTRACT) if n.endswith(".json")]
+        self.assertTrue(names)
+        for n in names:
+            fx = load(n)
+            self.assertIn(fx["request"]["method"], ("GET", "POST", "PATCH", "DELETE"), n)
+            self.assertTrue(fx["request"]["path"].startswith("/"), n)
+            self.assertIsInstance(fx["response"]["status"], int, n)
+            self.assertIn("body", fx["response"], n)
+
+
 class GrabContract(World):
     def test_every_route_has_a_fixture(self):
         covered = set()

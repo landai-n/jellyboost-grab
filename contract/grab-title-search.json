@@ -151,7 +151,8 @@
           "not better than T2": 2
         }
       },
-      "queue": []
+      "queue": [],
+      "downloadId": null
     }
   }
 }

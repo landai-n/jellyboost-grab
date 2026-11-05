@@ -18,6 +18,8 @@ Two directions, one shared folder. The example requests and responses in `contra
 
 `Authorization: Bearer <token>` on every call except `/health`. The API is the one in `BUILD.md`, section "D. API and process"; its examples are in `contract/grab-*.json`.
 
+**Units.** `progress` is a percentage, 0 to 100. `eta` is in seconds, `rate` in bytes per second, and sizes (`size`, `sizeLeft`, a file's `size`) in bytes; `sizeLeft` is `size` minus what is done. Dates are ISO 8601.
+
 ## 3. grab calls Jellyboost (service endpoints)
 
 - **Headers:** `X-Jellyboost-Service: jellyboost-grab` and `X-Jellyboost-Token: <token>`.

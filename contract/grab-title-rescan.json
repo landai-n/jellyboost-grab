@@ -27,7 +27,10 @@
             "french"
           ],
           "state": "current",
-          "measuredAt": "2026-11-05T09:16:57+00:00"
+          "measuredAt": "2026-11-05T09:43:05+00:00",
+          "episodeId": null,
+          "origin": "library",
+          "replacedAt": null
         },
         {
           "id": 2,
@@ -46,7 +49,10 @@
             "english"
           ],
           "state": "replaced",
-          "measuredAt": "2026-11-05T09:16:57+00:00"
+          "measuredAt": "2026-11-05T09:43:05+00:00",
+          "episodeId": null,
+          "origin": "library",
+          "replacedAt": null
         }
       ]
     }

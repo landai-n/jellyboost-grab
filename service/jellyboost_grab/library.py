@@ -61,6 +61,16 @@ class Library:
             s.update("files", cur["id"], {"state": "deleted"})
             cur = None
         row = s.one("SELECT * FROM files WHERE path=? AND state='current'", (path,))
+        if row is None:
+            # A file that came back (restored from the archive, undeleted): reactivate its old row rather than
+            # inserting a new one, so its history stays on one row; the size/mtime check below re-measures if it changed.
+            gone = s.one("SELECT * FROM files WHERE path=? AND title_id=? AND state IN ('deleted','archived')"
+                         " ORDER BY id DESC LIMIT 1", (path, title["id"]))
+            if gone:
+                s.update("files", gone["id"], {"state": "current", "episode_id": episode_id})
+                s.event("restored", title["id"], episode_id, path=path, by="sync")
+                counts["restored"] = counts.get("restored", 0) + 1
+                row = {**gone, "state": "current", "episode_id": episode_id}
         if row and (row["title_id"], row["episode_id"]) != (title["id"], episode_id):
             s.update("files", row["id"], {"title_id": title["id"], "episode_id": episode_id})
             row.update(title_id=title["id"], episode_id=episode_id)
@@ -133,9 +143,43 @@ class Library:
         tid = s.upsert_title(row)
         return s.get("titles", tid), data
 
+    def _counts(self) -> dict:
+        return dict.fromkeys(("movies", "series", "episodes", "new_titles", "measured", "skipped", "deleted",
+                              "outside", "archived", "restored", "unmatched", "errors"), 0)
+
+    def _inside(self, local: str) -> bool:
+        """Is this local path under the library? Items elsewhere (/archives) are never touched."""
+        root = os.path.normpath(self.conf.library)
+        p = os.path.normpath(local)
+        return p == root or p.startswith(root.rstrip("/") + "/")
+
+    def _archive(self, title: dict, episode_id: int | None, counts: dict) -> None:
+        """The item now lives outside the library: its current row, whose file is gone from here, becomes 'archived'
+        (not 'deleted') so that a later restore finds it. Only the library disk is looked at."""
+        cur = self.store.current_file(title["id"], episode_id)
+        if cur and os.path.isdir(self.conf.library) and not os.path.exists(cur["path"]):
+            self.store.update("files", cur["id"], {"state": "archived"})
+            self.store.event("archived", title["id"], episode_id, path=cur["path"], by="sync")
+            counts["archived"] += 1
+
+    def sync_title(self, title_id: int) -> dict:
+        """Sync one title from Jellyboost's Library: a movie by its item (jellyfin id, else TMDB id), a series with
+        its episodes (seriesId). Same record logic as sync()."""
+        counts = self._counts()
+        t = self.store.get("titles", title_id)
+        if not t:
+            return counts
+        movie = t["kind"] == "movie"
+        for it in (self.jf.movies() if movie else self.jf.series()):
+            if (t.get("jellyfin_id") and it["id"] == t["jellyfin_id"]) or it["tmdb_id"] == t["tmdb_id"]:
+                (self._movie if movie else self._series)(it, counts)
+                break
+        else:
+            log.info("title %s is not in Jellyboost's library", title_id)
+        return counts
+
     def sync(self) -> dict:
-        counts = dict.fromkeys(("movies", "series", "episodes", "new_titles", "measured", "skipped", "deleted",
-                                "unmatched", "errors"), 0)
+        counts = self._counts()
         movies, series = self.jf.movies(), self.jf.series()  # a Jellyfin failure aborts before anything is touched
         for it in movies:
             try:
@@ -161,10 +205,14 @@ class Library:
         if not tmdb_id:
             return self._unmatched(it, counts)
         local = self.conf.library_path(it["path"])
-        res = self._upsert_title("movie", tmdb_id, it, os.path.dirname(local), counts)
+        outside = not self._inside(local)
+        res = self._upsert_title("movie", tmdb_id, it, None if outside else os.path.dirname(local), counts)
         if not res:
             return
         counts["movies"] += 1
+        if outside:
+            counts["outside"] += 1
+            return self._archive(res[0], None, counts)
         self.record_file(res[0], None, local, "library", counts)
 
     def _series(self, it: dict, counts: dict) -> None:
@@ -199,6 +247,10 @@ class Library:
                           (title["id"], e["season"], e["episode"]))
             eid = ensure(e["season"], e["episode"], {"jellyfin_id": e["id"], **({} if known else {"name": e["name"]})})
             local = self.conf.library_path(e["path"])
+            if not self._inside(local):
+                counts["outside"] += 1
+                self._archive(title, eid, counts)
+                continue
             f = self.record_file(title, eid, local, "library", counts)
             if f:
                 files.append((e["season"], e["episode"]))
@@ -206,7 +258,7 @@ class Library:
                     d = os.path.dirname(local)
                     folder = os.path.dirname(d) if SEASON_DIR.match(os.path.basename(d)) else d
         counts["episodes"] += len(files)
-        if not folder and it["path"]:
+        if not folder and it["path"] and self._inside(self.conf.library_path(it["path"])):
             folder = self.conf.library_path(it["path"])
         if folder:
             s.update("titles", title["id"], {"folder": folder})

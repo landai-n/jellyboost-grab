@@ -446,6 +446,51 @@ class LibraryTests(unittest.TestCase):
         rows = {r["path"]: r["state"] for r in self.store.q("SELECT path, state FROM files")}
         self.assertEqual(rows, {p1: "deleted", p2: "current"})
 
+    def test_outside_library_never_touched(self):
+        p = self.movie()
+        self.lib.sync()
+        os.remove(p)  # moved to the archive disk
+        self.jf.mv[0]["path"] = "/archives/Film (1999)/Film.1999.MULTi.mkv"
+        self.pr.paths.clear()
+        c = self.lib.sync()
+        self.assertEqual((c["outside"], c["archived"], c["deleted"], self.pr.paths), (1, 1, 0, []))
+        self.assertEqual(self.store.q("SELECT state FROM files")[0]["state"], "archived")
+        self.assertNotIn("archives", self.store.title_by_tmdb("movie", 11)["folder"])
+
+    def test_series_episodes_outside(self):
+        self.show()
+        self.lib.sync()
+        e = self.jf.eps["s1"][0]
+        os.remove(self.conf.library_path(e["path"]))
+        e["path"] = "/archives/Show/Season 1/Show.S01E01.mkv"
+        c = self.lib.sync()
+        self.assertEqual((c["outside"], c["archived"], c["deleted"], c["episodes"]), (1, 1, 0, 1))
+        self.assertEqual(sorted(r["state"] for r in self.store.q("SELECT state FROM files")), ["archived", "current"])
+
+    def test_sync_title_restores_archived_file(self):
+        p = self.movie()
+        self.lib.sync()
+        os.rename(p, p + ".away")
+        self.jf.mv[0]["path"] = "/archives/Film.mkv"
+        self.lib.sync()
+        tid = self.store.title_by_tmdb("movie", 11)["id"]
+        self.assertEqual(self.store.q("SELECT state FROM files")[0]["state"], "archived")
+        os.rename(p + ".away", p)  # restored
+        self.jf.mv[0]["path"] = "/media/movies/Film (1999)/Film.1999.MULTi.mkv"
+        self.pr.paths.clear()
+        c = self.lib.sync_title(tid)
+        rows = self.store.q("SELECT state FROM files")
+        self.assertEqual((len(rows), rows[0]["state"], c["restored"], self.pr.paths), (1, "current", 1, []))  # reactivated, unchanged
+
+    def test_sync_title_series_only_that_title(self):
+        self.show()
+        self.movie()
+        self.lib.sync()
+        sid = self.store.title_by_tmdb("series", 22)["id"]
+        os.remove(self.conf.library_path(self.jf.eps["s1"][1]["path"]))
+        self.assertEqual(self.lib.sync_title(sid)["deleted"], 0)  # sync_title records, it does not sweep
+        self.assertEqual(self.lib.sync_title(99999), self.lib._counts())
+
     def test_measure_file_for_importer(self):
         p = self.touch("downloads/x/Film.2000.mkv", b"abc")
         m = self.lib.measure_file(p, {"id": 1, "original_language": "french"})

@@ -122,21 +122,22 @@ Nothing may import or call Sonarr, Radarr or arr-releases: this repository is se
 | `GET /titles/{id}` | | `Title`: summary plus `episodes` (`[{id, season, episode, name, airDate, wanted, file: FileSummary or null}]`), `seasons` (`[{season, wanted, episodes, aired, onDisk}]`), `downloads` (active), `schedule` |
 | `POST /titles` | `{kind, tmdbId, seasons?: [n], follow?: bool, requestedBy?}` | `Title`; creates or updates, marks wanted, schedules a search now |
 | `PATCH /titles/{id}` | `{wanted?, follow?, seasons?: {"1": true}, episodes?: {"<id>": false}}` | `Title`. Archive and prune set `wanted=false` here |
-| `POST /titles/{id}/search` | `{season?, episode?, download?: bool}` | `Search`; synchronous; `download=true` also starts the pick |
+| `POST /titles/{id}/search` | `{season?, episode?, download?: bool}` | `Search` (with `downloadId`, the newest download started from it, else null); synchronous; `download=true` also starts the pick |
 | `GET /searches/{id}`, `GET /searches?titleId=` | | `Search` / `[SearchSummary]` |
 | `GET /titles/{id}/files` | | `[FileSummary]`, current and replaced |
 | `DELETE /files/{id}` | `?keep=1` only forgets it | deletes the file and its sidecars from disk, `state='deleted'`, item unwanted |
 | `POST /files/{id}/restore` | | puts a replaced file back from undo |
-| `POST /titles/{id}/rescan` | | re-measures the title's files from disk |
+| `POST /titles/{id}/rescan` | | first re-reads the title from Jellyboost's Library (`library.sync_title`: a file that came back, e.g. restored from `/archives`, has its old row reactivated as `current`), then re-measures the title's files from disk |
 | `POST /lookup` | `{paths: [Jellyfin paths]}` | `[{path, titleId, episodeId, fileId, tier, tierLabel, streams, covers}]` |
-| `GET /downloads` | `state=active\|all`, `titleId` | `[Download]`: id, titleId, episodeIds, purpose, title, indexer, state, progress, size, sizeLeft, rate, eta, expected tier label |
+| `GET /downloads` | `state=active\|all`, `titleId` | `[Download]`: id, titleId, episodeIds, purpose, title, indexer, state, progress, size, sizeLeft, rate, eta, expected tier label. `progress` is 0-100 (the store keeps a 0-1 ratio), `sizeLeft = size - done`; see CONTRACT.md §2 |
 | `DELETE /downloads/{id}` | `?blocklist=1` | removes it |
 | `GET /events` | `after`, `limit` | `[Event]` |
 | `GET /reliability` | `kind=group\|indexer` | `{key: counts}` |
 | `GET /priors` | `group` | per group and class: n and feature rates |
 
-- `TitleSummary`: `{id, kind, tmdbId, imdbId, name, year, originalLanguage, status, releaseDate, available, wanted, source, hasFile, tier, tierLabel, episodes: {total, aired, onDisk, wanted}, searching, downloading}`.
-- `FileSummary`: `{id, path (Jellyfin path), size, sceneName, streams, tier, tierLabel, covers, state, measuredAt}`.
+- `TitleSummary`: `{id, kind, tmdbId, imdbId, name, year, originalLanguage, status, releaseDate, available, wanted, source, hasFile, tier, tierLabel, episodes: {total, aired, onDisk, wanted}, searching, downloading, addedAt, requestedBy}`.
+- `FileSummary`: `{id, path (Jellyfin path), size, sceneName, streams, tier, tierLabel, covers, state (current, replaced or archived), measuredAt, episodeId, origin (library, grab or combined), replacedAt}`.
+- Library sync skips items whose path is not under `JBG_LIBRARY` (archived items on another disk): counted as `outside`, never measured, never marked deleted. Their current rows, if the file is gone from here, become `archived`.
 - `available` is true when a movie's `release_date` is today or earlier, or when a series has an aired episode.
 
 `__main__.py`:

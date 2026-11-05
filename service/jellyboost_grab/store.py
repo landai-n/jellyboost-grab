@@ -43,7 +43,7 @@ CREATE TABLE IF NOT EXISTS files (
   streams TEXT, tier INTEGER, covers TEXT, duration REAL, measured_at TEXT,
   origin TEXT NOT NULL,                                  -- library | grab | combined
   download_id INTEGER,
-  state TEXT NOT NULL DEFAULT 'current',                 -- current | replaced | deleted
+  state TEXT NOT NULL DEFAULT 'current',                 -- current | replaced | deleted | archived (the title moved to /archives, off this disk)
   undo_path TEXT, replaced_at TEXT
 );
 CREATE INDEX IF NOT EXISTS files_item ON files(title_id, episode_id, state);
@@ -61,7 +61,8 @@ CREATE TABLE IF NOT EXISTS downloads (
   release TEXT NOT NULL,                                 -- JSON: the candidate (choose.Candidate.to_dict)
   info_hash TEXT, indexer TEXT, grp TEXT,
   state TEXT NOT NULL,                                   -- queued | downloading | completed | importing | imported | rejected | failed | removed
-  progress REAL DEFAULT 0, rate REAL, eta INTEGER, size INTEGER,
+  progress REAL DEFAULT 0,                               -- ratio 0-1 (the API shows a percentage 0-100)
+  rate REAL, eta INTEGER, size INTEGER,
   added_at TEXT NOT NULL, updated_at TEXT, finished_at TEXT,
   expected TEXT,                                         -- JSON: estimate.Estimate.to_dict
   measured TEXT,                                         -- JSON: per file {path, streams, tier, covers}

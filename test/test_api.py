@@ -62,6 +62,13 @@ class FakeImporter:
 
 
 class FakeLibrary:
+    def __init__(self):
+        self.synced = []
+
+    def sync_title(self, title_id):
+        self.synced.append(title_id)
+        return {}
+
     def measure_file(self, path, title, episode_id):
         return {"streams": tiers.Streams(["french"], []), "tier": 2, "covers": ["french"], "duration": 60.0}
 
@@ -119,7 +126,7 @@ class Builders(Case):
         f = api.file_summary(self.store.get("files", fid), self.conf)
         self.assertEqual(f["path"], "/media/" + "/".join(os.path.join(self.lib, "movies/Alpha (2020)/Alpha.mkv").split("/")[len(self.lib.split("/")):]))
         self.assertEqual((f["tier"], f["tierLabel"], f["state"], f["sceneName"]), (3, "T3", "current", "Alpha.2020.MULTi-GRP"))
-        self.assertEqual(set(f), {"id", "path", "size", "sceneName", "streams", "tier", "tierLabel", "covers", "state", "measuredAt"})
+        self.assertEqual(set(f), {"id", "path", "size", "sceneName", "streams", "tier", "tierLabel", "covers", "state", "measuredAt", "episodeId", "origin", "replacedAt"})
 
     def test_movie_summary(self):
         t = {"id": 1, "kind": "movie", "tmdb_id": 5, "name": "M", "wanted": 1, "source": "request",
@@ -132,7 +139,7 @@ class Builders(Case):
         self.assertIsNone(future["tierLabel"])
         self.assertEqual(set(s), {"id", "kind", "tmdbId", "imdbId", "name", "year", "originalLanguage", "status",
                                   "releaseDate", "available", "wanted", "source", "hasFile", "tier", "tierLabel",
-                                  "episodes", "searching", "downloading"})
+                                  "episodes", "searching", "downloading", "addedAt", "requestedBy"})
 
     def test_series_summary_available_needs_aired_episode(self):
         t = {"id": 1, "kind": "series", "tmdb_id": 5, "name": "S", "wanted": 0, "source": "library"}
@@ -151,13 +158,13 @@ class Builders(Case):
             {"season": 2, "wanted": False, "episodes": 1, "aired": 0, "onDisk": 0}])
 
     def test_download_json(self):
-        d = {"id": 4, "title_id": 1, "episode_ids": [7], "purpose": "missing", "state": "downloading", "progress": 25.0,
+        d = {"id": 4, "title_id": 1, "episode_ids": [7], "purpose": "missing", "state": "downloading", "progress": 0.25,
              "size": 1000, "rate": 5, "eta": 90, "indexer": "idx", "release": {"title": "Rel"},
              "expected": {"likelyTier": 2, "likelyLabel": "T2"}}
         j = api.download_json(d)
         self.assertEqual((j["progress"], j["sizeLeft"], j["title"], j["expectedTierLabel"], j["episodeIds"]),
-                         (0.25, 750, "Rel", "T2", [7]))
-        self.assertEqual(api.download_json({**d, "state": "completed", "progress": 100})["sizeLeft"], 0)
+                         (25.0, 750, "Rel", "T2", [7]))
+        self.assertEqual(api.download_json({**d, "state": "completed", "progress": 1})["sizeLeft"], 0)
 
     def test_search_json_merges_decision(self):
         s = {"id": 1, "title_id": 2, "season": None, "episode": None, "at": "x", "reason": "manual",
@@ -273,13 +280,20 @@ class Calls(Case):
         tid, eps = self.series()
         s = self.ok("POST", f"/titles/{tid}/search", {"season": 1, "episode": 2})
         self.assertEqual(self.searcher.calls, [(tid, 1, 2, "manual")])
-        self.assertNotIn("downloadId", s)
+        self.assertIn("downloadId", s)
+        self.assertIsNone(s["downloadId"])
         self.assertEqual(s["pick"], {"title": "A"})
         s = self.ok("POST", f"/titles/{tid}/search", {"season": 1, "episode": 2, "download": True})
         self.assertEqual((s["downloadId"], self.searcher.started), (77, [s["id"]]))
         self.assertEqual(self.call("POST", f"/titles/{tid}/search", {"episode": 2})[0], 400)
         self.assertEqual(self.ok("GET", f"/searches/{s['id']}")["candidates"][0], {"title": "A"})
         self.assertEqual(len(self.ok("GET", f"/searches?titleId={tid}")), 2)
+        self.assertIsNone(self.ok("GET", f"/searches/{s['id']}")["downloadId"])
+        base = {"title_id": tid, "episode_ids": [], "purpose": "missing", "release": {"title": "R"}, "state": "downloading",
+                "added_at": st.now(), "search_id": s["id"]}
+        self.store.insert("downloads", base)
+        newest = self.store.insert("downloads", base)
+        self.assertEqual(self.ok("GET", f"/searches/{s['id']}")["downloadId"], newest)
         self.assertEqual(self.call("GET", "/searches/999")[0], 404)
 
     def test_search_dry_run_never_downloads(self):
@@ -369,6 +383,7 @@ class Calls(Case):
         open(here, "w").close()
         f1, f2 = self.file(m, here, tier=5), self.file(m, gone)
         out = self.ok("POST", f"/titles/{m}/rescan")
+        self.assertEqual(self.api.library.synced, [m])  # the title is re-read from Jellyboost first
         self.assertEqual((out["measured"], out["missing"]), (1, 1))
         row = self.store.get("files", f1)
         self.assertEqual((row["tier"], row["streams"]), (2, {"audio": ["french"], "subs": []}))
