@@ -1,6 +1,7 @@
 """Ranking a search's candidates for one movie or episode. Pure functions, no I/O."""
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 
 from . import tiers
@@ -15,6 +16,8 @@ MB = 1024 * 1024
 EPISODE_SIZE = (150 * MB, 8 * 1024 * MB)
 MOVIE_SIZE = (700 * MB, 40 * 1024 * MB)
 MIN_GRABS = 3  # grabs of a group or indexer before its failures count
+# a release named like a program or an archive is a fake (malware posing as an episode), whatever its file list says
+NOT_VIDEO = re.compile(r"\.(exe|scr|bat|cmd|com|lnk|msi|zip|rar|7z|iso)\s*$", re.I)
 
 
 @dataclass
@@ -77,7 +80,9 @@ def screen(raw: dict, target: Target) -> Candidate:
     """Parse a result and reject what can't be the wanted file."""
     c = Candidate(raw, parse(raw.get("title") or ""))
     r = c.release
-    if r.bad:
+    if NOT_VIDEO.search(raw.get("title") or ""):
+        c.rejected = "not a video (fake)"
+    elif r.bad:
         c.rejected = "cam, telesync or 3D"
     elif not matches(r, target.names, target.year if target.kind == "movie" else None):
         c.rejected = "another title"

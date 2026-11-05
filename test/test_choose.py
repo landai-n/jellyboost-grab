@@ -144,6 +144,11 @@ class Choose(unittest.TestCase):
         self.assertEqual([c.rejected for c in cands],
                          [None, None, "720p resolution", "another episode", "another title", "no seeders"])
 
+    def test_a_program_posing_as_an_episode_is_rejected(self):
+        # seen in Sonarr's queue on live
+        raw = {"title": "A Couple of Lies S01E01 The Life 1080p WEB H264-FLUX.exe", "indexer": "x", "seeders": 50, "size": 1500 * 1024 * 1024}
+        self.assertEqual(choose.screen(raw, self.target()).rejected, "not a video (fake)")
+
     def test_without_priors_the_title_wins(self):
         # what Sonarr does: MULTi promises the French dub, nothing says the subtitles are missing
         ranked = choose.rank([choose.screen(r, self.target()) for r in self.results()], self.target(), [])
