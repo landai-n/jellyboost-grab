@@ -130,6 +130,15 @@ class Base(unittest.TestCase):
 
 
 class Tick(Base):
+    def test_archived_movie_is_never_searched(self):
+        # wanted (Radarr listed it: its file had moved to Jellyboost's archive), but it is had
+        self.build([self.movie_result()])
+        tid = self.movie()
+        self.store.insert("files", {"title_id": tid, "episode_id": None, "path": "/archives/movies/Movie (2000)/m.mkv",
+                                    "origin": "library", "state": "archived"})
+        self.assertEqual(self.sched.tick()["searched"], 0)
+        self.assertEqual((self.prowlarr.calls, self.dl.started), (0, []))
+
     def test_missing_movie_is_searched_and_started(self):
         self.build([self.movie_result()])
         tid = self.movie()

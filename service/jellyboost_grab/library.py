@@ -168,13 +168,21 @@ class Library:
             return False
         return p == root or p.startswith(root.rstrip("/") + "/")
 
-    def _archive(self, title: dict, episode_id: int | None, counts: dict) -> None:
-        """The item now lives outside the library: its current row, whose file is gone from here, becomes 'archived'
-        (not 'deleted') so that a later restore finds it. Only the library disk is looked at."""
-        cur = self.store.current_file(title["id"], episode_id)
+    def _archive(self, title: dict, episode_id: int | None, counts: dict, path: str | None = None) -> None:
+        """The item now lives outside the library (Jellyboost's archive, /archives): its current row, whose file is gone
+        from here, becomes 'archived' (not 'deleted') so that a later restore finds it. An item first seen archived gets
+        an 'archived' row at `path`, unmeasured: the archive disk is never read. Either way the item is had, not
+        missing: grab never downloads it again (restoring is Jellyboost's job). Only the library disk is looked at."""
+        s = self.store
+        cur = s.current_file(title["id"], episode_id)
         if cur and os.path.isdir(self.conf.library) and not os.path.exists(cur["path"]):
-            self.store.update("files", cur["id"], {"state": "archived"})
-            self.store.event("archived", title["id"], episode_id, path=cur["path"], by="sync")
+            s.update("files", cur["id"], {"state": "archived"})
+            s.event("archived", title["id"], episode_id, path=cur["path"], by="sync")
+            counts["archived"] += 1
+            return
+        if path and not s.archived_file(title["id"], episode_id):
+            s.insert("files", {"title_id": title["id"], "episode_id": episode_id, "path": path, "origin": "library",
+                               "state": "archived", "scene_name": os.path.splitext(os.path.basename(path))[0]})
             counts["archived"] += 1
 
     def sync_title(self, title_id: int) -> dict:
@@ -227,7 +235,7 @@ class Library:
         counts["movies"] += 1
         if outside:
             counts["outside"] += 1
-            return self._archive(res[0], None, counts)
+            return self._archive(res[0], None, counts, local)
         self.record_file(res[0], None, local, "library", counts)
 
     def _series(self, it: dict, counts: dict) -> None:
@@ -264,7 +272,7 @@ class Library:
             local = self.conf.library_path(e["path"])
             if not self._inside(local):
                 counts["outside"] += 1
-                self._archive(title, eid, counts)
+                self._archive(title, eid, counts, local)
                 continue
             f = self.record_file(title, eid, local, "library", counts)
             if f:
@@ -284,7 +292,7 @@ class Library:
             for eid in new_ids:
                 ep = s.get("episodes", eid)
                 if ((ep["season"], ep["episode"]) > newest and ep["season"] > 0 and (ep["air_date"] or "9999") >= since
-                        and not s.current_file(title["id"], eid)):
+                        and not s.current_file(title["id"], eid) and not s.archived_file(title["id"], eid)):
                     s.update("episodes", eid, {"wanted": 1})
 
     def _vanished(self, counts: dict) -> None:

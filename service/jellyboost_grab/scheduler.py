@@ -122,6 +122,8 @@ class Scheduler:
     def _still_needed(self, items: list[tuple]) -> bool:
         for tid, _s, _e, ep_id in items:
             f = self.store.current_file(tid, ep_id)
+            if f is None and self.store.archived_file(tid, ep_id):
+                continue
             if f is None or (f.get("tier") or 0) > 1:
                 return True
         return False
@@ -131,21 +133,27 @@ class Scheduler:
         now = self._now()
         out: list[Item] = []
         for t in self.store.q(
-                "SELECT t.id, t.wanted, t.release_date, f.id fid, f.tier ftier FROM titles t"
-                " LEFT JOIN files f ON f.title_id=t.id AND f.episode_id IS NULL AND f.state='current'"
+                "SELECT t.id, t.wanted, t.release_date, f.id fid, f.tier ftier,"
+                " EXISTS (SELECT 1 FROM files a WHERE a.title_id=t.id AND a.episode_id IS NULL AND a.state='archived') archived"
+                " FROM titles t LEFT JOIN files f ON f.title_id=t.id AND f.episode_id IS NULL AND f.state='current'"
                 " WHERE t.kind='movie'"):
             if t["fid"] is None:
+                if t["archived"]:  # on Jellyboost's archive disk: had, restored by Jellyboost, never downloaded again
+                    continue
                 rel = parse_time(t["release_date"])
                 if t["wanted"] and (rel is None or rel <= now):
                     out.append(Item(t["id"], MOVIE, MOVIE, None, "missing"))
             elif t["ftier"] is not None and t["ftier"] > 1:
                 out.append(Item(t["id"], MOVIE, MOVIE, None, "upgrade"))
         for e in self.store.q(
-                "SELECT e.id, e.title_id, e.season, e.episode, e.wanted, e.air_date, COUNT(f.id) nfiles, MIN(f.tier) ftier"
+                "SELECT e.id, e.title_id, e.season, e.episode, e.wanted, e.air_date, COUNT(f.id) nfiles, MIN(f.tier) ftier,"
+                " EXISTS (SELECT 1 FROM files a WHERE a.episode_id=e.id AND a.state='archived') archived"
                 " FROM episodes e JOIN titles t ON t.id=e.title_id"
                 " LEFT JOIN files f ON f.episode_id=e.id AND f.state='current'"
                 " WHERE t.kind='series' GROUP BY e.id"):
             if e["nfiles"] == 0:
+                if e["archived"]:
+                    continue
                 if e["wanted"] and aired(e["air_date"], now):
                     out.append(Item(e["title_id"], e["season"], e["episode"], e["id"], "missing"))
             elif e["ftier"] is not None and e["ftier"] > 1:

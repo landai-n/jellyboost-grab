@@ -198,6 +198,14 @@ class Store:
             return self.one("SELECT * FROM files WHERE title_id=? AND episode_id IS NULL AND state='current'", (title_id,))
         return self.one("SELECT * FROM files WHERE title_id=? AND episode_id=? AND state='current'", (title_id, episode_id))
 
+    def archived_file(self, title_id: int, episode_id: int | None) -> dict | None:
+        """The item's file on Jellyboost's archive disk, if it has one: the item is had, not missing."""
+        if episode_id is None:
+            return self.one("SELECT * FROM files WHERE title_id=? AND episode_id IS NULL AND state='archived'"
+                            " ORDER BY id DESC LIMIT 1", (title_id,))
+        return self.one("SELECT * FROM files WHERE title_id=? AND episode_id=? AND state='archived' ORDER BY id DESC LIMIT 1",
+                        (title_id, episode_id))
+
     # ---- history
     def event(self, kind: str, title_id: int | None = None, episode_id: int | None = None,
               download_id: int | None = None, **data) -> int:

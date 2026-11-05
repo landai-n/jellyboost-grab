@@ -458,6 +458,18 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(self.store.q("SELECT state FROM files")[0]["state"], "archived")
         self.assertNotIn("archives", self.store.title_by_tmdb("movie", 11)["folder"])
 
+    def test_first_seen_archived_is_had(self):
+        # archived before grab ever saw it (Jellyboost's mover): an unmeasured 'archived' row, the archive never read
+        self.movie()
+        self.jf.mv[0]["path"] = "/archives/movies/Film- Part (1999)/Film- Part (1999) Bluray-1080p.mkv"
+        c = self.lib.sync()
+        rows = self.store.q("SELECT state, path, streams FROM files")
+        self.assertEqual((c["archived"], self.pr.paths), (1, []))
+        self.assertEqual([(r["state"], r["streams"]) for r in rows], [("archived", None)])
+        tid = self.store.title_by_tmdb("movie", 11)["id"]
+        self.assertIsNotNone(self.store.archived_file(tid, None))
+        self.assertEqual(self.lib.sync()["archived"], 0)  # once only
+
     def test_strm_placeholder_is_outside(self):
         # archived titles leave a .strm stand-in under /media/archived/: the file is on the archive disk
         p = self.movie()
