@@ -16,7 +16,8 @@
         "reason": "manual",
         "outcome": "picked",
         "candidates": 2,
-        "pick": "Beta.S01.MULTi.1080p.WEB.EAC3.5.1.AV1-BYOR"
+        "pick": "Beta.S01.MULTi.1080p.WEB.EAC3.5.1.AV1-BYOR",
+        "plan": null
       }
     ]
   }

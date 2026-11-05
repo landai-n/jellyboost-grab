@@ -131,6 +131,7 @@
         }
       ],
       "pick": null,
+      "plan": null,
       "target": {
         "kind": "episode",
         "names": [

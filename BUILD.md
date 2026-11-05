@@ -10,6 +10,7 @@ What each module owns and how they call each other. DESIGN.md says why; this fil
 | `meta.py` | `torrent_files(bytes)`, `videos()`, `nfo_files()`, `sidecar_subs()`, `parse_nfo(text) -> Streams` |
 | `estimate.py` | `estimate(release, original_language, priors, indexer, file_subs, nfo)`, `from_streams()`, `features()`, `Prior` |
 | `choose.py` | `Target`, `Candidate`, `screen()`, `apply_files()`, `attach_reliability()`, `rank()`, `pick()` |
+| `combine.py` | `plan(base, others, original_language)`: the base release and up to 2 donors (the tracks each gives) that bring a search below tier 1 to its best expected tier; `same_cut()`. Plans are recorded in the search decision (`plan`, with `carriedOut: false`), never carried out yet (DESIGN.md rollout step 4) |
 | `prowlarr.py` | `Prowlarr(url, config_xml, gap)`: `search()`, `search_target(target)`, `ping()`; `torrent_bytes(result)` |
 | `nfo.py` | `NfoReader`: reads an NFO-only torrent through Deluge |
 | `config.py` | `Conf` (every setting, `JBG_*` variables), `load()`, `read_secret()`, path mapping helpers |
@@ -123,7 +124,7 @@ Nothing may import or call Sonarr, Radarr or arr-releases: this repository is se
 | `POST /titles` | `{kind, tmdbId, seasons?: [n], follow?: bool, requestedBy?}` | `Title`; creates or updates, marks wanted, schedules a search now |
 | `PATCH /titles/{id}` | `{wanted?, follow?, seasons?: {"1": true}, episodes?: {"<id>": false}}` | `Title`. Archive and prune set `wanted=false` here |
 | `POST /titles/{id}/search` | `{season?, episode?, download?: bool}` | `Search` (with `downloadId`, the newest download started from it, else null); synchronous; `download=true` also starts the pick |
-| `GET /searches/{id}`, `GET /searches?titleId=` | | `Search` / `[SearchSummary]` |
+| `GET /searches/{id}`, `GET /searches?titleId=&plans=1` | `plans=1`: only searches with a combination plan | `Search` (with `plan`) / `[SearchSummary]` (`plan`: `{likelyLabel, gain, carriedOut, base, donors: [{title, tracks}]}` or null) |
 | `GET /titles/{id}/files` | | `[FileSummary]`, current and replaced |
 | `DELETE /files/{id}` | `?keep=1` only forgets it | deletes the file and its sidecars from disk, `state='deleted'`, item unwanted |
 | `POST /files/{id}/restore` | | puts a replaced file back from undo |

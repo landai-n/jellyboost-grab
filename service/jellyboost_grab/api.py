@@ -110,7 +110,17 @@ def search_summary(s: dict) -> dict:
     pick = dec.get("pick") if isinstance(dec.get("pick"), dict) else None
     return {"id": s["id"], "titleId": s["title_id"], "season": s.get("season"), "episode": s.get("episode"),
             "at": s["at"], "reason": s.get("reason"), "outcome": s.get("outcome"),
-            "candidates": len(dec.get("candidates") or []), "pick": pick.get("title") if pick else None}
+            "candidates": len(dec.get("candidates") or []), "pick": pick.get("title") if pick else None,
+            "plan": plan_summary(dec.get("plan"))}
+
+
+def plan_summary(plan) -> dict | None:
+    """A combination plan in a line: the tier it would reach and the tracks each donor gives."""
+    if not isinstance(plan, dict):
+        return None
+    return {"likelyLabel": plan.get("likelyLabel"), "gain": plan.get("gain"), "carriedOut": plan.get("carriedOut"),
+            "base": (plan.get("base") or {}).get("title"),
+            "donors": [{"title": d.get("title"), "tracks": d.get("tracks")} for d in plan.get("donors") or []]}
 
 
 def search_json(s: dict, download_id: int | None = None) -> dict:
@@ -443,12 +453,14 @@ class Api:
 
     def searches(self, q, b) -> list[dict]:
         limit = min(_int(q.get("limit", 50), "limit"), 500)
+        where, args = [], []
         if q.get("titleId"):
-            rows = self.store.q("SELECT * FROM searches WHERE title_id=? ORDER BY id DESC LIMIT ?",
-                                (_int(q["titleId"], "titleId"), limit))
-        else:
-            rows = self.store.q("SELECT * FROM searches ORDER BY id DESC LIMIT ?", (limit,))
-        return [search_summary(r) for r in rows]
+            where.append("title_id=?")
+            args.append(_int(q["titleId"], "titleId"))
+        if _flag(q.get("plans", "0")):  # only the searches that recorded a combination plan
+            where.append("json_extract(decision, '$.plan') IS NOT NULL")
+        sql = "SELECT * FROM searches" + (" WHERE " + " AND ".join(where) if where else "") + " ORDER BY id DESC LIMIT ?"
+        return [search_summary(r) for r in self.store.q(sql, (*args, limit))]
 
     def search(self, search_id, q, b) -> dict:
         s = self.store.get("searches", search_id)

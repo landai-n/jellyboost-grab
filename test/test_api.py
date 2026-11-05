@@ -288,6 +288,13 @@ class Calls(Case):
         self.assertEqual(self.call("POST", f"/titles/{tid}/search", {"episode": 2})[0], 400)
         self.assertEqual(self.ok("GET", f"/searches/{s['id']}")["candidates"][0], {"title": "A"})
         self.assertEqual(len(self.ok("GET", f"/searches?titleId={tid}")), 2)
+        self.assertEqual(self.ok("GET", f"/searches?titleId={tid}&plans=1"), [])
+        planned = self.store.insert("searches", {"title_id": tid, "season": 1, "episode": 2, "at": st.now(), "outcome": "picked",
+                                                 "decision": {"plan": {"likelyLabel": "T1", "gain": 2.0, "carriedOut": False,
+                                                                       "base": {"title": "B"},
+                                                                       "donors": [{"title": "D", "tracks": ["fr_audio"]}]}}})
+        got = self.ok("GET", "/searches?plans=1")
+        self.assertEqual([(g["id"], g["plan"]["donors"]) for g in got], [(planned, [{"title": "D", "tracks": ["fr_audio"]}])])
         self.assertIsNone(self.ok("GET", f"/searches/{s['id']}")["downloadId"])
         base = {"title_id": tid, "episode_ids": [], "purpose": "missing", "release": {"title": "R"}, "state": "downloading",
                 "added_at": st.now(), "search_id": s["id"]}

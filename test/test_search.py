@@ -121,6 +121,22 @@ class CoupleOfLies(unittest.TestCase):
         self.assertEqual(len(ev), 1)
         self.assertEqual(ev[0]["data"]["outcome"], "picked")
 
+    def test_plan_adds_byor_french_dub_to_grace(self):
+        s, dl = searcher(self.store, self.results)
+        plan = s.decide(self.tid, 1, 1)["decision"]["plan"]
+        self.assertEqual(plan["base"]["title"], GRACE)
+        self.assertEqual([(d["title"], d["tracks"]) for d in plan["donors"]], [(BYOR, ["fr_audio"])])
+        self.assertEqual((plan["likelyTier"], plan["carriedOut"]), (1, False))
+        self.assertEqual(dl.started, [])  # recorded only
+
+    def test_nothing_better_alone_but_a_plan_would_be(self):
+        add_file(self.store, self.tid, self.ids[(1, 1)], "A.Couple.of.Lies.S01E01.old",
+                 {"audio": ["swedish", "english"], "subs": ["english", "french"]})
+        s, _ = searcher(self.store, self.results)
+        out = s.decide(self.tid, 1, 1, reason="upgrade")
+        self.assertEqual(out["outcome"], "nothing-better")
+        self.assertEqual(out["decision"]["plan"]["likelyTier"], 1)
+
     def test_target_names_and_season_size(self):
         s, _ = searcher(self.store, self.results)
         s.decide(self.tid, 1, 1)

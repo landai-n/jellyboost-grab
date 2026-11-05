@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 
 from . import tiers
 
-from . import choose, meta
+from . import choose, combine, meta
 from . import estimate as est
 from . import prowlarr as prowlarr_mod
 from .choose import Candidate, Target
@@ -180,6 +180,7 @@ class Searcher:
         if not viable:
             out.update(outcome="no-results", candidates=[c.to_dict() for c in ranked[:TOP]], pick=None, queue=[])
             return out
+        whole = list(viable)  # before the upgrade filter: a release no better alone may still be a base or a donor
         if cur_tier is not None:
             # An upgrade must be expected better than the file we have (lower tier is better).
             for c in viable:
@@ -190,6 +191,9 @@ class Searcher:
             ranked = viable + [c for c in ranked if c.rejected]
             if not viable:
                 out.update(outcome="nothing-better", candidates=[c.to_dict() for c in ranked[:TOP]], pick=None, queue=[])
+                p = combine.plan(whole[0], whole, target.original_language)
+                if p and p["likelyTier"] < cur_tier:
+                    out["plan"] = p
                 return out
 
         pack_ids: list[int] = []
@@ -208,6 +212,11 @@ class Searcher:
             why += f"; season pack covering {len(queue[0]['episodeIds'])} missing episodes"
         out.update(outcome="picked", candidates=[c.to_dict() for c in ranked[:TOP]], queue=queue,
                    pick={**pick.to_dict(), "key": pick.key, "episodeIds": queue[0]["episodeIds"]}, why=why, tried=[])
+        p = combine.plan(pick, whole, target.original_language)
+        if p:
+            out["plan"] = p
+            log.info("plan for %s: %s + %s, %s (recorded only)", title.get("name"), pick.raw.get("title"),
+                     " + ".join(d["title"] or "?" for d in p["donors"]), p["likelyLabel"])
         return out
 
     # ---- reads
