@@ -435,5 +435,17 @@ class Probe(Base):
         self.assertIsNone(self.dl.probe_header(cand("Movie.2020.1080p.WEB-GRP"), self.movie))
 
 
+
+class Disabled(unittest.TestCase):
+    def test_nothing_calls_deluge_when_disabled(self):
+        class Boom:
+            def __getattr__(self, name):
+                raise AssertionError("Deluge called: " + name)
+        dl = downloads.Downloads(Conf(), Store(":memory:"), Boom())
+        dl.enabled = False
+        self.assertEqual(dl.poll(), {"connected": False, "disabled": True})
+        self.assertEqual(dl.watch(), [])
+
+
 if __name__ == "__main__":
     unittest.main()

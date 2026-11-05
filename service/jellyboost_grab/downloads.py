@@ -150,8 +150,11 @@ class Downloads:
         self._probe_lock = threading.Lock()
         self._missing: dict[int, int] = {}
         self.probe_poll = 2.0
+        # False when Deluge can't be used at all (no password: degraded mode); then nothing calls it
+        self.enabled = True
 
     # ---- start
+
     def start(self, title: dict, episode_ids: list[int], candidate, purpose: str, search_id: int | None = None) -> int:
         if self.conf.dry_run:
             raise DryRun(candidate.raw.get("title"))
@@ -209,6 +212,8 @@ class Downloads:
     # ---- follow
     def poll(self) -> dict:
         """Update the running downloads from Deluge; clean up the finished ones. Returns counts."""
+        if not self.enabled:
+            return {"connected": False, "disabled": True}
         try:
             torrents = self.deluge.torrents()
         except ClientError as e:
@@ -354,6 +359,8 @@ class Downloads:
 
     def watch(self) -> list[dict]:
         """One watchdog pass; returns the actions taken (or that would be, in dry run)."""
+        if not self.enabled:
+            return []
         now_ts = self._clock()
         down = self._network_down(now_ts)
         if down and "not connected" in down:

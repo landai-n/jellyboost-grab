@@ -80,6 +80,7 @@ def build(conf: config.Conf) -> Parts:
     nfo = NfoReader(deluge, conf.downloads_deluge + "/nfo", conf.downloads_local + "/nfo") if conf.nfo_reads else None
     library = Library(conf, store, jellyboost, tmdb)
     downloads = Downloads(conf, store, deluge)
+    downloads.enabled = bool(password)
     importer = Importer(conf, store, library, jellyboost)
     searcher = Searcher(conf, store, prowlarr, nfo, downloads)
     scheduler = Scheduler(conf, store, searcher, downloads, importer, library, tmdb=tmdb)
