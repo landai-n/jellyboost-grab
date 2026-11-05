@@ -42,8 +42,14 @@ class ServiceJson(unittest.TestCase):
 
     def test_downloads_folders(self):
         self.conf.downloads_local = os.path.join(self.tmp.name, "dl", "jellyboost-grab")
-        services.ensure_dirs(self.conf)
+        self.assertTrue(services.ensure_dirs(self.conf))
         self.assertTrue(all(os.path.isdir(os.path.join(self.conf.downloads_local, s)) for s in ("probe", "nfo")))
+
+    def test_no_downloads_mount_is_not_fatal(self):
+        blocker = os.path.join(self.tmp.name, "file")
+        open(blocker, "w").close()
+        self.conf.downloads_local = os.path.join(blocker, "jellyboost-grab")  # a path under a file can't be created
+        self.assertFalse(services.ensure_dirs(self.conf))
 
 
 class Settings(unittest.TestCase):

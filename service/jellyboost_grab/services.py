@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 
 from . import __version__
+
+log = logging.getLogger("jellyboost-grab.services")
 
 NAME = "jellyboost-grab"
 
@@ -47,7 +50,13 @@ def write_service_json(conf) -> str:
     return path
 
 
-def ensure_dirs(conf) -> None:
-    """The downloads folder and its probe/ and nfo/ subfolders, which this service creates."""
-    for sub in ("", "probe", "nfo"):
-        os.makedirs(os.path.join(conf.downloads_local, sub) if sub else conf.downloads_local, exist_ok=True)
+def ensure_dirs(conf) -> bool:
+    """The downloads folder and its probe/ and nfo/ subfolders, which this service creates.
+    False when they can't be created (no downloads mount, as on staging)."""
+    try:
+        for sub in ("", "probe", "nfo"):
+            os.makedirs(os.path.join(conf.downloads_local, sub) if sub else conf.downloads_local, exist_ok=True)
+    except OSError as e:
+        log.warning("cannot create the downloads folder %s: %s", conf.downloads_local, e)
+        return False
+    return True

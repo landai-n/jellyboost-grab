@@ -59,6 +59,11 @@ def build(conf: config.Conf) -> Parts:
     from .tmdb import Tmdb
 
     degraded = []
+    if not services.ensure_dirs(conf):
+        # nowhere to download to: search and plans only
+        log.warning("no downloads folder: degraded mode, search and plans only")
+        degraded.append("downloads-folder")
+        conf.dry_run, conf.nfo_reads, conf.probe_reads = True, False, False
     password = read_secret(conf.deluge_password_file)
     if not password:
         # no Deluge login: search and plans only, nothing is downloaded and nothing reads through Deluge
@@ -122,7 +127,6 @@ def background(parts: Parts, stop: threading.Event, retry: float = RETRY) -> thr
 def run_service() -> int:
     conf = config.load()
     log.info("jellyboost-grab %s", __version__)
-    services.ensure_dirs(conf)
     try:
         log.info("wrote %s", services.sync_service_json(conf))
     except OSError as e:
