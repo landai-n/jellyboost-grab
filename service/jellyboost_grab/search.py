@@ -165,11 +165,19 @@ class Searcher:
         results = self._results(title, target, reuse)
         cands = [choose.screen(r, target) for r in results]
         blocked = {b.lower() for b in self.store.blocked(title["id"])}
+        measured = self.store.measured_rejects(title["id"])
+        spare: list[Candidate] = []  # blocklisted as no better, but measured: donors whose audio is known
         for c in cands:
             if not c.rejected:
                 keys = {(c.raw.get("infoHash") or "").lower(), norm(c.raw.get("title")), c.key.lower()} - {""}
                 if keys & blocked:
                     c.rejected = "blocklisted"
+                    streams = next((measured[k] for k in keys if k in measured), None)
+                    if streams:
+                        c.estimate = est.from_streams(tiers.Streams(audio=list(streams.get("audio", [])),
+                                                                    subs=list(streams.get("subs", []))),
+                                                      target.original_language, "file")
+                        spare.append(c)
         choose.attach_reliability(cands, self.store.reliability())
         priors = self.store.priors_list()
         ranked = choose.rank(cands, target, priors)
@@ -199,6 +207,9 @@ class Searcher:
         out: dict = {"counts": {"results": len(results), "viable": len(viable), "rejected": _count_rejected(ranked)}}
         if not viable:
             out.update(outcome="no-results", candidates=[c.to_dict() for c in ranked[:TOP]], pick=None, queue=[])
+            if spare and cur_tier is not None:  # only no better releases left, measured: still donors
+                out["outcome"] = "nothing-better"
+                self._dub_plan(out, current, spare, target, season_search)
             return out
         whole = list(viable)  # before the upgrade filter: a release no better alone may still be a base or a donor
         group = (self._season_group(title["id"], target.season, ep_row["id"])
@@ -228,7 +239,7 @@ class Searcher:
                 p = combine.plan(whole[0], whole, target.original_language)
                 if p and p["likelyTier"] < cur_tier:
                     out["plan"] = p
-                self._dub_plan(out, current, whole, target, season_search)
+                self._dub_plan(out, current, whole + spare, target, season_search)
                 return out
 
         pack_ids: list[int] = []
@@ -259,7 +270,7 @@ class Searcher:
         out.update(outcome="picked", candidates=[c.to_dict() for c in ranked[:TOP]], queue=queue,
                    pick={**pick.to_dict(), "key": pick.key, "episodeIds": queue[0]["episodeIds"]}, why=why, tried=[])
         # the pick may still disappoint once measured: the dub for the file we have stays ready
-        self._dub_plan(out, current, whole, target, season_search)
+        self._dub_plan(out, current, whole + spare, target, season_search)
         p = combine.plan(pick, whole, target.original_language)
         if p:
             out["plan"] = p
@@ -360,7 +371,8 @@ class Searcher:
         blocked = {b.lower() for b in self.store.blocked(s["title_id"])}
         for donor in plan.get("donors") or []:
             keys = {donor["key"].lower(), norm(donor.get("title"))} - {""}
-            if donor["key"] in tried or keys & blocked:  # a donor that failed, or the pick rejected meanwhile
+            spare = keys & set(self.store.measured_rejects(s["title_id"]))
+            if donor["key"] in tried or (keys & blocked and not spare):  # a donor that failed (no better ones stay)
                 continue
             tried.append(donor["key"])
             self.store.update("searches", search_id, {"decision": d})

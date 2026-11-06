@@ -235,6 +235,12 @@ class Store:
     def blocked(self, title_id: int) -> set[str]:
         return {r["key"] for r in self.q("SELECT key FROM blocklist WHERE title_id=?", (title_id,))}
 
+    def measured_rejects(self, title_id: int) -> dict[str, dict]:
+        """{key: streams} of the title's releases blocklisted only for being no better once measured: still donors."""
+        return {r["key"].lower(): r["streams"] for r in self.q(
+            "SELECT key, streams FROM blocklist WHERE title_id=? AND reason LIKE 'not better%' AND streams IS NOT NULL",
+            (title_id,))}
+
     def block(self, title_id: int, key: str, release_title: str | None, reason: str, streams: dict | None = None) -> None:
         self.x("INSERT INTO blocklist(title_id,key,release_title,reason,streams,at) VALUES(?,?,?,?,?,?)"
                " ON CONFLICT(title_id,key) DO UPDATE SET reason=excluded.reason, streams=excluded.streams, at=excluded.at",

@@ -137,6 +137,20 @@ class CoupleOfLies(unittest.TestCase):
         self.assertEqual(out["outcome"], "nothing-better")
         self.assertEqual(out["decision"]["plan"]["likelyTier"], 1)
 
+    def test_a_release_rejected_as_no_better_is_still_a_measured_donor(self):
+        # E01 is GRACE-like (T3: no French audio); BYOR was downloaded before, measured and blocklisted as no better
+        add_file(self.store, self.tid, self.ids[(1, 1)], "A.Couple.of.Lies.S01E01.old",
+                 {"audio": ["swedish", "english"], "subs": ["english", "french"]})
+        self.store.block(self.tid, "b" * 40, BYOR, "not better: below floor against T3",
+                         {"audio": ["swedish", "french"], "subs": ["swedish", "french"]})
+        s, _ = searcher(self.store, [result(BYOR, "PublicTracker", 32, 14 * GB, hash_="b" * 40)])  # found again, public
+        out = s.decide(self.tid, 1, 1, reason="upgrade")
+        donors = out["decision"]["dubPlan"]["donors"]
+        self.assertEqual((out["outcome"], donors[0]["title"], donors[0]["language"], donors[0]["grounded"]),
+                         ("nothing-better", BYOR, "french", True))
+        self.store.block(self.tid, "b" * 40, BYOR, "dub: the offset jumps")  # it failed as a donor: no more
+        self.assertNotIn("dubPlan", s.decide(self.tid, 1, 1, reason="upgrade")["decision"])
+
     def test_an_upgrade_pack_covers_the_whole_season(self):
         add_file(self.store, self.tid, self.ids[(1, 1)], "A.Couple.of.Lies.S01E01.old", {"audio": ["swedish"], "subs": []})
         s, _ = searcher(self.store, [result("A Couple of Lies S01 1080p WEB h264-GRACE", "PublicTracker", 9, 4 * GB, hash_="c" * 40)])
