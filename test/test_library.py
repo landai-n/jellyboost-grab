@@ -470,6 +470,26 @@ class LibraryTests(unittest.TestCase):
         self.assertIsNotNone(self.store.archived_file(tid, None))
         self.assertEqual(self.lib.sync()["archived"], 0)  # once only
 
+    def test_archived_while_its_library_copy_drains(self):
+        # the mover serves the archive copy while the library one is still there: archived, not upgradable
+        p = self.movie()
+        self.lib.sync()
+        self.jf.mv[0]["path"] = "/archives/movies/Film (1999)/" + os.path.basename(p)
+        c = self.lib.sync()
+        self.assertEqual((c["archived"], os.path.exists(p)), (1, True))
+        self.assertEqual([r["state"] for r in self.store.q("SELECT state FROM files")], ["archived"])
+
+    def test_a_newer_copy_next_to_the_archived_one_stays_current(self):
+        p = self.movie()
+        self.lib.sync()
+        archived = dict(self.jf.mv[0], id="old", path="/archives/movies/Film (1999)/Film (1999) Bluray-1080p.mkv")
+        self.jf.mv.append(archived)
+        self.lib.sync()
+        rows = {r["path"]: r["state"] for r in self.store.q("SELECT path, state FROM files")}
+        self.assertEqual(rows, {p: "current", "/archives/movies/Film (1999)/Film (1999) Bluray-1080p.mkv": "archived"})
+        tid = self.store.title_by_tmdb("movie", 11)["id"]
+        self.assertFalse(self.lib.archived_now(tid))
+
     def test_strm_placeholder_is_outside(self):
         # archived titles leave a .strm stand-in under /media/archived/: the file is on the archive disk
         p = self.movie()

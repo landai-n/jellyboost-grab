@@ -175,7 +175,12 @@ class Library:
         missing: grab never downloads it again (restoring is Jellyboost's job). Only the library disk is looked at."""
         s = self.store
         cur = s.current_file(title["id"], episode_id)
-        if cur and os.path.isdir(self.conf.library) and not os.path.exists(cur["path"]):
+        # the current file is the one that moved when it is gone from here, or when the archive serves a file of the same
+        # name: the library copy may still be there for a while (the mover drains it once no one reads it), and grab must
+        # not upgrade it meanwhile. Another current file (a newer copy next to the archived one) stays current.
+        moved = cur and (not os.path.exists(cur["path"])
+                         or (path is not None and os.path.basename(cur["path"]) == os.path.basename(path)))
+        if moved and os.path.isdir(self.conf.library):
             s.update("files", cur["id"], {"state": "archived"})
             s.event("archived", title["id"], episode_id, path=cur["path"], by="sync")
             counts["archived"] += 1
@@ -184,6 +189,17 @@ class Library:
             s.insert("files", {"title_id": title["id"], "episode_id": episode_id, "path": path, "origin": "library",
                                "state": "archived", "scene_name": os.path.splitext(os.path.basename(path))[0]})
             counts["archived"] += 1
+
+    def archived_now(self, title_id: int, episode_ids: list[int] | None = None) -> bool:
+        """Whether Jellyboost has archived the item since the last sync (its archiving runs at night): the title is synced
+        again from Jellyboost first. A movie, or any of the episodes, with an archived file and no current one."""
+        try:
+            self.sync_title(title_id)
+        except Exception as e:  # noqa: BLE001 - Jellyboost down: what the last sync knew
+            log.warning("sync of title %s before a download: %s", title_id, e)
+        s = self.store
+        return any(s.current_file(title_id, e) is None and s.archived_file(title_id, e) is not None
+                   for e in (episode_ids or [None]))
 
     def sync_title(self, title_id: int) -> dict:
         """Sync one title from Jellyboost's Library: a movie by its item (jellyfin id, else TMDB id), a series with

@@ -193,12 +193,22 @@ class Scheduler:
                 break
             if (it.title_id, it.episode_id) in active:
                 continue
+            if self._archived_now(it):
+                continue
             searches += 1
             try:
                 self._search_item(it, active, done)
             except Exception:  # noqa: BLE001 - the next item still gets its turn
                 log.exception("item %s failed", it.key)
                 self._backoff([(it.title_id, it.season, it.episode, it.episode_id)], "error")
+
+    def _archived_now(self, it: Item) -> bool:
+        """Archived by Jellyboost since the last library sync: had, never searched (its row leaves the eligible list)."""
+        check = getattr(self.library, "archived_now", None)
+        if check is None or not check(it.title_id, [it.episode_id] if it.episode_id else None):
+            return False
+        log.info("%s was archived meanwhile: not searched", it.key)
+        return True
 
     def _search_item(self, it: Item, active: set, done: dict) -> None:
         s = self.searcher.decide(it.title_id, None if it.season == MOVIE else it.season,

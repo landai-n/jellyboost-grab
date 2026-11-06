@@ -83,6 +83,13 @@ class Importer:
             title = self.store.get("titles", row["title_id"])
             if self.conf.dry_run:
                 return {"state": row["state"], "dryRun": True}
+            check = getattr(self.library, "archived_now", None)
+            if check is not None and check(title["id"], row.get("episode_ids") or None):
+                # archived by Jellyboost while it downloaded: the archive keeps the title, the download goes
+                why = "archived meanwhile: the title is on Jellyboost's archive"
+                self.store.update("downloads", download_id, {"state": "rejected", "error": why, "updated_at": now()})
+                self.store.event("rejected", title["id"], None, download_id, reason=why)
+                return {"state": "rejected", "reason": why}
             self.store.update("downloads", download_id, {"state": "importing", "updated_at": now()})
             try:
                 return self._run(row, title)

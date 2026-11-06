@@ -96,6 +96,18 @@ class Run(Base):
         self.assertEqual((rel["imported"], rel["honest"], rel["overpromised"]), (1, 1, 0))
         self.assertTrue(os.path.exists(os.path.join(self.dls, TITLE, f"{TITLE}.mkv")))  # copied, not moved
 
+    def test_archived_meanwhile_is_rejected_and_the_library_left_alone(self):
+        # Jellyboost archived the title at night while its upgrade downloaded
+        class Lib:
+            def archived_now(self, title_id, episode_ids=None):
+                return True
+        self.imp.library = Lib()
+        did = self.download(self.movie, [], [(TITLE + ".mkv", "video")])
+        out = self.imp.run(did)
+        self.assertEqual(out["state"], "rejected")
+        self.assertIn("archived meanwhile", self.store.get("downloads", did)["error"])
+        self.assertEqual(os.listdir(self.lib), [])
+
     def test_overpromised(self):
         did = self.download(self.movie, [], [(f"{TITLE}.mkv", "video")], likely=1)
         self.measures[f"{TITLE}.mkv"] = {"streams": PLAIN}

@@ -139,6 +139,14 @@ class Tick(Base):
         self.assertEqual(self.sched.tick()["searched"], 0)
         self.assertEqual((self.prowlarr.calls, self.dl.started), (0, []))
 
+    def test_archived_since_the_last_sync_is_not_searched(self):
+        self.build([self.movie_result()])
+        tid = self.movie()
+        self.add_file(tid, None, 3)  # below T1: an upgrade is due
+        self.library.archived_now = lambda title_id, episode_ids=None: True  # but Jellyboost archived it last night
+        self.assertEqual(self.sched.tick()["searched"], 0)
+        self.assertEqual(self.prowlarr.calls, 0)
+
     def test_missing_movie_is_searched_and_started(self):
         self.build([self.movie_result()])
         tid = self.movie()
