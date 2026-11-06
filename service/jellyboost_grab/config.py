@@ -52,6 +52,11 @@ class Conf:
     library_hours: float = 6
     tmdb_hours: float = 24
     follow_returning: bool = True     # series in the library follow new episodes when TMDB says "Returning Series"
+    # ---- private trackers (ratio): a public release wins at equal quality, upgrades take checked single releases only,
+    # and what is downloaded from them seeds until either target is reached
+    private_indexers: str = "PrivateTracker"  # comma-separated Prowlarr indexer names
+    private_seed_ratio: float = 1.0
+    private_seed_hours: float = 72
     # ---- stall watchdog (as arr-releases)
     grace: int = 600
     stall_min: int = 3600
@@ -60,6 +65,11 @@ class Conf:
     max_eta: int = 48 * 3600
     max_replacements: int = 5
     wg_max_age: int = 180             # seconds without a WireGuard handshake before downloads pause (wireguard variant only)
+
+    def private(self, indexer: str | None) -> bool:
+        """Whether results of this indexer come from a private tracker (ratio rules)."""
+        names = {n.strip().lower() for n in self.private_indexers.split(",") if n.strip()}
+        return (indexer or "").strip().lower() in names
 
     def library_path(self, jellyfin_path: str) -> str:
         """A Jellyfin path (/media/series/X/…) as this service sees it (same path by default)."""

@@ -286,6 +286,25 @@ class Poll(Base):
         self.assertIn(("abc123", True), self.deluge.removed)
 
 
+    def test_a_private_download_seeds_before_it_is_removed(self):
+        did = self.start_movie()
+        self.store.update("downloads", did, {"state": "imported", "indexer": "PrivateTracker"})
+        self.deluge.live = {"abc123": {"state": "Seeding", "ratio": 0.4, "seeding_time": 3600, "label": "jellyboost-grab",
+                                       "time_added": self.now - 9999}}
+        self.dl.poll()
+        self.assertEqual(self.deluge.removed, [])  # still seeding, and not taken for an orphan
+        self.deluge.live["abc123"]["ratio"] = 1.2
+        self.dl.poll()
+        self.assertEqual(self.deluge.removed, [("abc123", True)])
+
+    def test_a_torrent_of_ours_no_download_tracks_is_removed_after_an_hour(self):
+        self.deluge.live = {"lost": {"label": "jellyboost-grab", "time_added": self.now - 4000, "state": "Downloading"},
+                            "fresh": {"label": "jellyboost-grab", "time_added": self.now - 60, "state": "Downloading"},
+                            "mine": {"label": "", "time_added": self.now - 9999, "state": "Downloading"}}
+        self.dl.poll()
+        self.assertEqual(self.deluge.removed, [("lost", True)])
+
+
 class Remove(Base):
     def test_remove_and_blocklist(self):
         did = self.start_movie()
@@ -374,6 +393,18 @@ class Watch(Base):
             self.now = t
             self.assertEqual(self.dl.watch(), [])
         self.assertEqual(self.store.get("downloads", did)["state"], "downloading")
+
+    def test_dead_downloads_alone_are_no_outage_while_trackers_answer(self):
+        # 2026-11-06: every active download dead, nothing moving, but the trackers answer: the clocks run
+        did = self.setup_download()
+        self.deluge.live["other"].update(download_payload_rate=0, state="Seeding", tracker_status="Announce OK")
+        for t in (1020, 1060):
+            self.now = t
+            self.assertEqual(self.dl.watch(), [])
+        self.now = 1170
+        acts = self.dl.watch()
+        self.assertTrue(acts and acts[0]["reason"].startswith("stalled"), acts)
+        self.assertEqual(self.store.get("downloads", did)["state"], "removed")
 
     def test_wireguard_down_pauses(self):
         did = self.setup_download()

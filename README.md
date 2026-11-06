@@ -34,6 +34,8 @@ Settings are `JBG_*` environment variables (all in `service/jellyboost_grab/conf
 | `JBG_DB`, `JBG_TOKEN_FILE` | `/data/grab.db`, `/data/token` | The data volume. |
 | `JBG_TMDB_KEY` | empty | Optional override. Normally the key comes from Jellyboost (`GET /Jellyboost/Services/Tmdb`), is cached, and is fetched again daily or when TMDB answers 401. |
 | `JBG_DRY_RUN` | `0` | `1`: search, plan, download nothing. |
+| `JBG_PRIVATE_INDEXERS` | `PrivateTracker` | Prowlarr indexers of private trackers (comma-separated). At equal quality a public release wins there; an upgrade takes only a checked single release from them (NFO, probe or the group's record; no season pack); what they give seeds before grab removes it. |
+| `JBG_PRIVATE_SEED_RATIO` / `JBG_PRIVATE_SEED_HOURS` | `1.0` / `72` | A private download seeds until it reaches either. |
 | `JBG_IMPORT_ROOT` | empty | Imports go there instead of the library (rollout test). |
 | `JBG_TICK`, `JBG_LIBRARY_HOURS`, `JBG_MAX_DOWNLOADS`, `JBG_SEARCH_GAP`, `JBG_UNDO_DAYS`, `JBG_FOLLOW_RETURNING` | see `config.py` | |
 

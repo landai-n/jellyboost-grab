@@ -145,6 +145,20 @@ class CoupleOfLies(unittest.TestCase):
         # E01 to E04 all have a file (E01 the old one): the pack replaces them all, imported whole or not at all
         self.assertEqual(sorted(out["decision"]["pick"]["episodeIds"]), sorted(self.ids.values()))
 
+    def test_private_upgrade_takes_no_season_pack(self):
+        add_file(self.store, self.tid, self.ids[(1, 1)], "A.Couple.of.Lies.S01E01.old", {"audio": ["swedish"], "subs": []})
+        s, _ = searcher(self.store, [result("A Couple of Lies S01 1080p WEB h264-GRACE", "PrivateTracker", 9, 4 * GB, hash_="c" * 40)])
+        out = s.decide(self.tid, 1, 1, reason="upgrade")
+        self.assertNotEqual(out["outcome"], "picked")
+        self.assertIn("not season packs", out["decision"]["candidates"][0]["rejected"])
+
+    def test_public_wins_at_equal_quality(self):
+        same = "A Couple of Lies S01E01 1080p WEB h264-GRACE"
+        s, _ = searcher(self.store, [result(same, "PrivateTracker", 50, 900 * MB, guid="p", hash_="d" * 40),
+                                     result(same, "PublicTracker", 5, 900 * MB, guid="q", hash_="e" * 40)])
+        out = s.decide(self.tid, 1, 1)
+        self.assertEqual(out["decision"]["pick"]["indexer"], "PublicTracker")
+
     def test_target_names_and_season_size(self):
         s, _ = searcher(self.store, self.results)
         s.decide(self.tid, 1, 1)

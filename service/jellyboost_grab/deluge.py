@@ -84,7 +84,7 @@ class Deluge:
 
     FIELDS = ["name", "state", "total_done", "total_wanted", "total_uploaded", "download_payload_rate",
               "upload_payload_rate", "time_added", "progress", "label", "save_path", "is_finished", "eta",
-              "tracker_status"]
+              "tracker_status", "ratio", "seeding_time"]
 
     def torrents(self) -> dict[str, dict]:
         res = self.call("web.update_ui", self.FIELDS, {}) or {}

@@ -26,6 +26,7 @@ SUB_EXT = {"srt", "ass", "ssa", "vtt", "sup", "sub", "idx"}
 ACTIVE = "Downloading"
 METADATA = "Downloading Metadata"
 FINAL = ("imported", "rejected", "failed", "removed")
+ORPHAN_AGE = 3600  # s: a torrent with our label and no download is removed after this
 MAX_RECHECKS = 3  # a finished torrent whose files aren't on disk
 ALREADY_IN_SESSION = re.compile(r"already in session \(([0-9a-fA-F]{40})\)")
 STALL_PREFIXES = ("dead:", "stalled:", "too slow:", "no metadata")
@@ -266,7 +267,8 @@ class Downloads:
                 log.warning("download %s: %s", row["id"], e)
                 continue
             counts["completed" if done else "running"] += 1
-        self._sweep()
+        removed = self._sweep(torrents)
+        self._orphans({k: v for k, v in torrents.items() if k not in removed}, self._clock())
         return counts
 
     def _follow(self, row: dict, t: dict) -> bool:
@@ -357,8 +359,34 @@ class Downloads:
         self._bump(row.get("grp"), row.get("indexer"), failed=1)
         self.store.event("failed", row["title_id"], None, row["id"], error=error)
 
-    def _sweep(self) -> None:
-        """Remove the data of downloads whose import is over."""
+    def _orphans(self, torrents: dict[str, dict], now_ts: float) -> None:
+        """Torrents with our label that no download tracks any more (left by a failed removal): removed with their data,
+        once older than ORPHAN_AGE so that a probe or an NFO read in progress is never touched."""
+        for tid, t in torrents.items():
+            if t.get("label") != self.conf.label or now_ts - float(t.get("time_added") or now_ts) < ORPHAN_AGE:
+                continue
+            if self.store.q("SELECT 1 FROM downloads d WHERE info_hash=? AND (state IN ('queued','downloading','completed',"
+                            "'importing') OR NOT EXISTS (SELECT 1 FROM kv WHERE key='dl:'||d.id||':cleaned'))", (tid,)):
+                continue  # tracked: running, or finished and not yet removed (a private one seeding)
+            try:
+                self.deluge.remove(tid, True)
+                log.info("removed %s: our label, no download tracks it", t.get("name"))
+            except ClientError as e:
+                log.warning("cannot remove orphan %s: %s", tid, e)
+
+    def seeding(self, row: dict, t: dict | None) -> bool:
+        """A finished download from a private tracker seeds until it reaches the ratio or the seeding time (its file
+        was copied into the library, so the download folder copy can stay)."""
+        if not t or not self.conf.private(row.get("indexer")) or row["state"] not in ("imported", "rejected"):
+            return False
+        ratio = float(t.get("ratio") or 0)
+        seeded = float(t.get("seeding_time") or 0)
+        return ratio < self.conf.private_seed_ratio and seeded < self.conf.private_seed_hours * 3600
+
+    def _sweep(self, torrents: dict[str, dict] | None = None) -> set[str]:
+        """Remove the data of downloads whose import is over (a private one once it has seeded enough). Returns the
+        info hashes removed."""
+        removed: set[str] = set()
         # a torrent another download still uses stays (a season pack taken over for another episode): removing it under
         # that download breaks Deluge 2.1 (a torrent left without its libtorrent handle, every status call failing)
         rows = self.store.q("SELECT * FROM downloads d WHERE state IN ('imported','rejected','failed') AND info_hash IS NOT NULL"
@@ -366,12 +394,16 @@ class Downloads:
                             " AND NOT EXISTS (SELECT 1 FROM downloads o WHERE o.info_hash=d.info_hash AND o.id != d.id"
                             " AND o.state IN ('queued','downloading','completed','importing'))")
         for row in rows:
+            if torrents is not None and self.seeding(row, torrents.get(row["info_hash"].lower())):
+                continue
             try:
                 self.deluge.remove(row["info_hash"], True)
             except ClientError as e:
                 log.warning("cannot remove torrent %s: %s", row["info_hash"], e)
                 continue
             self.store.kv_put(f"dl:{row['id']}:cleaned", "1")
+            removed.add(row["info_hash"].lower())
+        return removed
 
     # ---- remove
     def remove(self, download_id: int, blocklist: bool, reason: str) -> None:
@@ -440,7 +472,10 @@ class Downloads:
             prev = self._stall_get(did)
             if prev and int(t.get("total_done") or 0) > (prev["last_done"] or 0):
                 moving = True
-        healthy = down is None and (moving or not active)
+        # nothing moving is an outage only when no tracker answers either: dead downloads alone stop everything moving,
+        # and then they must still be judged (they would block the queue for good)
+        answered = any(str(t.get("tracker_status") or "").startswith("Announce OK") for t in torrents.values())
+        healthy = down is None and (moving or answered or not active)
         if not healthy:
             log.info("clocks paused: %s", down or "nothing is moving in Deluge")
         actions = []

@@ -213,6 +213,12 @@ class Searcher:
                     c.rejected = f"not better than {tiers.label(cur_tier)}"
                 elif group and not c.release.pack and not same:
                     c.notes.append(f"moves season {target.season} from {group} to {(c.release.group or '?').lower()}")
+                if not c.rejected and self.conf.private(c.raw.get("indexer")):
+                    # ratio: an upgrade from a private tracker takes a single release whose content is checked
+                    if c.release.pack and target.kind == "episode":
+                        c.rejected = "private tracker: an upgrade takes single episodes there, not season packs"
+                    elif not c.estimate.grounded:
+                        c.rejected = "private tracker: an upgrade needs a checked estimate (NFO, probe or the group's record)"
             viable = [c for c in viable if not c.rejected]
             out["counts"].update(viable=len(viable), rejected=_count_rejected(ranked))
             ranked = viable + [c for c in ranked if c.rejected]
@@ -226,6 +232,9 @@ class Searcher:
         pack_ids: list[int] = []
         if target.kind == "episode" and purpose == "missing":
             pack_ids = self._missing_ids(title["id"], target.season, ep_row["id"] if ep_row else None)
+        # at equal quality a public release wins: private trackers keep a ratio (stable sort, the rest of the order stays)
+        viable.sort(key=lambda c: (round(c.estimate.ranking_tier, 1), -round(c.estimate.p_all, 1),
+                                   self.conf.private(c.raw.get("indexer"))))
         pick = _prefer_pack(viable, pack_ids)
         if group and not pick.release.pack and (pick.release.group or "").lower() != group:
             # the season's own release when it is as good

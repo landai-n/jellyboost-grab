@@ -31,6 +31,7 @@ Nothing may import or call Sonarr, Radarr or arr-releases: this repository is se
   - A missing episode takes the season's group when its release is as good as the best.
   - An upgrade from another, better group moves the season: that group becomes its target (`kv season:<title>:<season>`), and the other episodes are searched again at once. They take the target's release when it is better, or as good and losing nothing, so the season ends up one release; one the target can't match stays as it is.
   - An upgrade by a season pack covers the whole season and is imported whole or not at all: no episode may get worse, and the equal ones come along.
+- **Private trackers keep a ratio** (`conf.private_indexers`): a public release wins at equal quality; an upgrade takes from them only a single release with a grounded estimate, never a season pack; a finished download from them seeds until `private_seed_ratio` or `private_seed_hours` before grab removes it.
 - **The current file is never removed without a measured better one.** The replaced file moves to `conf.undo_dir` for `undo_days`, as `files.state='replaced'` with `undo_path`.
 - **Library layout** (what Jellyfin expects, unchanged): `movies/<Name> (<year>)/<release name>.<ext>` and `series/<Name>/Season <N>/<release name>.<ext>`. When the title already has a folder (`titles.folder`), use it. File names keep the release name; sidecar subtitles keep their language suffix (`<release name>.en.srt`).
 - **Events:** every state change calls `store.event(kind, title_id, episode_id, download_id, **data)`.
