@@ -29,3 +29,10 @@ class Household(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LangKey(unittest.TestCase):
+    def test_a_region_after_the_language_is_the_language(self):
+        self.assertEqual([tiers.lang_key(x) for x in ("French_Canadian", "French_Parisian", "fr-CA", "pt_BR", "eng", "xyz_1")],
+                         ["french", "french", "french", "portuguese", "english", "xyz_1"])
+

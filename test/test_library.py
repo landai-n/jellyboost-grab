@@ -554,3 +554,19 @@ class LibraryTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Languages(unittest.TestCase):
+    def test_a_stored_language_variant_is_renamed_and_the_tier_recomputed(self):
+        from jellyboost_grab.library import Library
+        from jellyboost_grab.store import Store
+        store = Store(":memory:")
+        tid = store.upsert_title({"kind": "movie", "tmdb_id": 1, "name": "M", "original_language": "english", "source": "library"})
+        fid = store.insert("files", {"title_id": tid, "path": "/m.mkv", "state": "current", "origin": "library", "tier": 3,
+                                     "streams": {"audio": ["french_canadian", "english"], "subs": ["french", "english"]}})
+        from jellyboost_grab.config import Conf
+        lib = Library(Conf(), store, None, None)
+        self.assertEqual(lib.normalize_languages(), 1)
+        f = store.get("files", fid)
+        self.assertEqual((f["streams"]["audio"], f["tier"]), (["french", "english"], 1))
+        self.assertEqual(lib.normalize_languages(), 0)

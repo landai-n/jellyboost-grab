@@ -124,6 +124,12 @@ def background(parts: Parts, stop: threading.Event, retry: float = RETRY) -> thr
         except Exception as e:  # noqa: BLE001
             log.warning("languages (keeping %s): %s", ", ".join(tiers.HOUSEHOLD), e)
         try:
+            fixed = parts.library.normalize_languages()
+            if fixed:
+                log.info("%d file(s) had a language variant renamed and their tier recomputed", fixed)
+        except Exception:  # noqa: BLE001
+            log.exception("language names")
+        try:
             log.info("library sync: %s", parts.library.sync())
         except Exception:  # noqa: BLE001
             log.exception("first library sync failed")

@@ -86,6 +86,12 @@ def lang_key(name: str | None) -> str:
             return key
     if v in UNDEFINED:
         return "und"
+    # a region or variant after the language: French_Canadian, French_Parisian, fr-CA, pt_BR
+    head = re.split(r"[_\-\s(]", v, maxsplit=1)[0]
+    if head and head != v:
+        key = lang_key(head)
+        if key in LANG_CODES:
+            return key
     return v
 
 

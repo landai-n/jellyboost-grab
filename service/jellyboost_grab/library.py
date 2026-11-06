@@ -50,6 +50,23 @@ class Library:
         self._warned: set[str] = set()
 
     # ---- measuring
+    def normalize_languages(self) -> int:
+        """Files measured before tiers.lang_key knew a language variant (French_Canadian…): their stream languages
+        named again and their tier recomputed, without probing. Returns the files changed."""
+        n = 0
+        for f in self.store.q("SELECT f.id, f.streams, f.tier, t.original_language ol FROM files f"
+                              " JOIN titles t ON t.id=f.title_id WHERE f.streams IS NOT NULL"):
+            st = f["streams"] or {}
+            fixed = {k: [tiers.lang_key(x) for x in st.get(k) or []] for k in ("audio", "subs")}
+            if fixed == {k: list(st.get(k) or []) for k in ("audio", "subs")}:
+                continue
+            streams = tiers.Streams(**fixed)
+            tier = tiers.measure(streams, f["ol"]).tier
+            self.store.update("files", f["id"], {"streams": fixed, "tier": tier,
+                                                 "covers": tiers.covers(streams, f["ol"])})
+            n += 1
+        return n
+
     def measure_file(self, path: str, title: dict, episode_id: int | None = None) -> dict:
         """Measure a local file for a title row. Returns row fields for `files` (no database write)."""
         st = os.stat(path)

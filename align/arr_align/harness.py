@@ -198,6 +198,7 @@ def sub_cases(src: str, other: str | None, a, T: dict, work: str) -> list[dict]:
                 out.append({**row, "accepted": False, "error": str(e)})
                 continue
             row.update(accepted=v["ok"], reason=v.get("reason"), seconds=round(time.time() - t0, 1))
+            row["checks"] = _scores(v.get("checks") or {})  # the numbers behind the verdict, to tune the thresholds
             if v["ok"] and name != "wrong":
                 got = subs.parse_srt(alig) if mode == "align" else damaged[name]
                 if len(got) == len(truth):
@@ -207,6 +208,15 @@ def sub_cases(src: str, other: str | None, a, T: dict, work: str) -> list[dict]:
             if os.path.exists(alig):
                 os.remove(alig)
             out.append(row)
+    return out
+
+
+def _scores(c: dict) -> dict:
+    """The subtitle check's numbers, without the per-piece detail."""
+    out = {"lines": c.get("lines"), "coverage": (c.get("coverage") or {}).get("ok"),
+           "pieces": (c.get("pieces") or {}).get("count"), "speech": c.get("speech")}
+    if c.get("pairing"):
+        out["pairing"] = {k: c["pairing"].get(k) for k in ("fraction", "medianGap", "ok")}
     return out
 
 
