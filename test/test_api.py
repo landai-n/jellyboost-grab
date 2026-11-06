@@ -417,6 +417,7 @@ class Calls(Case):
             self.store.event(k, m)
         ev = self.ok("GET", "/events?after=1&limit=1")
         self.assertEqual([(e["kind"], e["titleId"]) for e in ev], [("searched", m)])
+        self.assertEqual([e["kind"] for e in self.ok("GET", "/events?latest=2")], ["searched", "grabbed"])
         self.store.bump("group:GRP", grabbed=2)
         self.store.bump("indexer:Idx", failed=1)
         self.assertEqual(list(self.ok("GET", "/reliability")), ["group:grp", "indexer:idx"])

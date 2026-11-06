@@ -140,7 +140,7 @@ Nothing may import or call Sonarr, Radarr or arr-releases: this repository is se
 | `POST /lookup` | `{paths: [Jellyfin paths]}` | `[{path, titleId, episodeId, fileId, tier, tierLabel, streams, covers}]` |
 | `GET /downloads` | `state=active\|all`, `titleId` | `[Download]`: id, titleId, episodeIds, purpose, title, indexer, state, progress, size, sizeLeft, rate, eta, expected tier label. `progress` is 0-100 (the store keeps a 0-1 ratio), `sizeLeft = size - done`; see CONTRACT.md §2 |
 | `DELETE /downloads/{id}` | `?blocklist=1` | removes it |
-| `GET /events` | `after`, `limit` | `[Event]` |
+| `GET /events` | `after`, `limit`; or `latest=n`: the newest n | `[Event]`, oldest first |
 | `GET /settings`, `PATCH /settings` | PATCH: `{key: value or null}` (null: back to the environment's) | `{settings: [{key, group, type, value, default, overridden, label, help, min, max, unit}]}` |
 | `GET /seeding` | | `{deluge: {connected, maxActiveSeeding, seeding, queued, freeGb, minFreeGb} or null, torrents: [{downloadId, titleId, titleName, episodes, release, indexer, private, state, ratio, seedingHours, size, uploaded, addedAt, minimumMet, status}]}`: finished downloads still in Deluge |
 | `DELETE /seeding/{downloadId}` | | removes the torrent and its data now (409 when the download is not finished) |

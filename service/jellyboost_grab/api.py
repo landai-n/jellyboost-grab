@@ -594,6 +594,9 @@ class Api:
         return self._downloads_json([self.store.get("downloads", download_id)])[0]
 
     def events(self, q, b) -> list[dict]:
+        if q.get("latest"):  # the newest n, oldest first (the dashboard)
+            n = max(1, min(_int(q["latest"], "latest"), 1000))
+            return [event_json(e) for e in reversed(self.store.q("SELECT * FROM events ORDER BY id DESC LIMIT ?", (n,)))]
         limit = max(1, min(_int(q.get("limit", 200), "limit"), 1000))
         return [event_json(e) for e in self.store.events(_int(q.get("after", 0), "after"), limit)]
 
