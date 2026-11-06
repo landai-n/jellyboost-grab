@@ -359,8 +359,12 @@ class Downloads:
 
     def _sweep(self) -> None:
         """Remove the data of downloads whose import is over."""
+        # a torrent another download still uses stays (a season pack taken over for another episode): removing it under
+        # that download breaks Deluge 2.1 (a torrent left without its libtorrent handle, every status call failing)
         rows = self.store.q("SELECT * FROM downloads d WHERE state IN ('imported','rejected','failed') AND info_hash IS NOT NULL"
-                            " AND NOT EXISTS (SELECT 1 FROM kv WHERE key='dl:'||d.id||':cleaned')")
+                            " AND NOT EXISTS (SELECT 1 FROM kv WHERE key='dl:'||d.id||':cleaned')"
+                            " AND NOT EXISTS (SELECT 1 FROM downloads o WHERE o.info_hash=d.info_hash AND o.id != d.id"
+                            " AND o.state IN ('queued','downloading','completed','importing'))")
         for row in rows:
             try:
                 self.deluge.remove(row["info_hash"], True)

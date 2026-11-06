@@ -273,6 +273,19 @@ class Poll(Base):
         self.assertEqual(self.deluge.removed, [("abc123", True)])
 
 
+    def test_a_torrent_another_download_uses_is_not_removed(self):
+        # a season pack taken over for a second episode: the first is imported while the second still downloads
+        did = self.start_movie()
+        self.store.update("downloads", did, {"state": "imported"})
+        row = {k: v for k, v in self.store.get("downloads", did).items() if k != "id"}
+        other = self.store.insert("downloads", {**row, "state": "downloading"})
+        self.dl._sweep()
+        self.assertEqual(self.deluge.removed, [])
+        self.store.update("downloads", other, {"state": "imported"})
+        self.dl._sweep()
+        self.assertIn(("abc123", True), self.deluge.removed)
+
+
 class Remove(Base):
     def test_remove_and_blocklist(self):
         did = self.start_movie()
