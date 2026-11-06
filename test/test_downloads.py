@@ -656,3 +656,16 @@ class Disabled(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DelugeRemove(unittest.TestCase):
+    def test_a_torrent_deluge_no_longer_has_counts_as_removed(self):
+        from jellyboost_grab.deluge import Deluge
+
+        d = Deluge("http://deluge.test", "pw")
+        for message in ("Failure: InvalidTorrentError: torrent_id abc not in session.", "torrent not found"):
+            d.call = lambda *a, m=message: (_ for _ in ()).throw(ClientError(m))
+            d.remove("abc", True)  # no error
+        d.call = lambda *a: (_ for _ in ()).throw(ClientError("connection refused"))
+        with self.assertRaises(ClientError):
+            d.remove("abc", True)

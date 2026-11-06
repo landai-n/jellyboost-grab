@@ -118,7 +118,7 @@ class Deluge:
         try:
             self.call("core.remove_torrent", tid, with_data)
         except ClientError as e:
-            if "not found" not in str(e).lower():
+            if not any(m in str(e).lower() for m in ("not found", "not in session")):  # gone already: removed
                 raise
 
     def queue(self) -> dict:
