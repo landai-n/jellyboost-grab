@@ -56,6 +56,18 @@ docker run --rm --entrypoint python3 jellyboost-align -m unittest discover -s /o
 
 Tests use fakes and need no network. Modules import only each other: `tiers.py` and `deluge.py` are copies from arr-releases (2026-11-05), and nothing imports `arr_releases`.
 
+### Alignment measurements
+
+Combining is carried out only once align's checks pass on our own films (DESIGN.md, rollout step 4): no false accept, then a useful success rate. `arr-align harness --merge` on 18 library files with original and French audio (11 movies, 7 episodes; English, Japanese, Spanish, Korean, Norwegian and Swedish originals; Blu-ray, WEB and HDTV), 2026-11-05, full report in `align/measurements-2026-11-05.json`:
+
+| | Cases | False accepts | Unfixable rejected | Fixable accepted | Error (median, p90) |
+|---|---|---|---|---|---|
+| Dubs | 108 | 0 | 36/36 (cut scene, wrong title) | 55/72 (76 %): delay 14/18, advance 14/18, MULTi delay 13/18, PAL 14/18 | 10 ms, 25 ms (tolerance 40) |
+| Subtitles | 110 | 0 | 44/44 | 2/66 (3 %): even the right subtitle, unchanged, passes 1/11 | 49 ms |
+
+- **Dubs pass:** they can be combined (merged and checked in the merged file).
+- **Subtitles don't, yet:** the checks reject good subtitles. On real soundtracks, a subtitle's share on detected speech barely beats the same subtitle shifted (0.49 against 0.47), below `speech_contrast` 0.12; pairing with the other language's subtitle finds 52 to 89 % of the lines (needed 70 %) because the two translations split lines differently. "Lines starting on speech" separates best (right subtitle 0.48–0.62 against 0.27–0.37 shifted; a wrong one about equal to its shifted copies), except where alass forced a wrong subtitle into place. Tuning needs more sources than these 11 before it can be trusted; until then subtitle donors stay in plans only.
+
 ## Release
 
 Set `__version__` in `service/jellyboost_grab/__init__.py`, commit, then tag `vX.Y.Z` with the same version. CI tests, builds and pushes `ghcr.io/landai-n/jellyboost-grab:X.Y.Z` and `ghcr.io/landai-n/jellyboost-align:X.Y.Z` (it refuses a tag that differs from `__version__`). The stack is deployed from the environment repository, not from here. Jellyboost's `grab.ref` pins the version.
