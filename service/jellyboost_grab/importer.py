@@ -204,8 +204,13 @@ class Importer:
             self.store.event("season-target", title["id"], None, row["id"], season=season, group=group,
                              behind=[o["episode"] for o in behind])
             log.info("%s season %s moves to %s: %d other episode(s) to follow", title.get("name"), season, group, len(behind))
-            self.store.x("UPDATE schedule SET next_at=? WHERE title_id=? AND season=?",
-                         (self._clock().isoformat(timespec="seconds"), title["id"], season))
+            # the upgrade was asked for (or upgrades are automatic): the rest of the season follows it now
+            stamp = self._clock().isoformat(timespec="seconds")
+            for o in behind:
+                self.store.x(
+                    "INSERT INTO schedule(title_id,season,episode,next_at,attempts,upgrade_at) VALUES(?,?,?,?,0,?)"
+                    " ON CONFLICT(title_id,season,episode) DO UPDATE SET next_at=excluded.next_at,"
+                    " upgrade_at=excluded.upgrade_at", (title["id"], season, o["episode"], stamp, stamp))
 
     @staticmethod
     def _season_upgrade(row: dict, title: dict, episodes: list[dict]) -> bool:

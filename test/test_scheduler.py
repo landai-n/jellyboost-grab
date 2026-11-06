@@ -52,6 +52,9 @@ class FakeDownloads:
     def watch(self):
         return []
 
+    def remove(self, download_id, blocklist, reason):
+        self.store.update("downloads", download_id, {"state": "removed", "error": reason})
+
     def poll(self):
         self.polls += 1
 
@@ -174,7 +177,7 @@ class Tick(Base):
         self.assertEqual(self.sched.tick()["searched"], 1)
 
     def test_an_episode_behind_its_season_release_is_searched_even_at_t1(self):
-        self.build()
+        self.build(auto_upgrade=True)
         tid = self.store.upsert_title({"kind": "series", "tmdb_id": 8, "name": "Show", "original_language": "english",
                                        "names": ["Show"], "wanted": 1, "source": "request"})
         e1, e2 = (self.store.upsert_episode(tid, 1, n, {"air_date": "2020-01-01", "wanted": 1}) for n in (1, 2))
@@ -232,7 +235,7 @@ class Tick(Base):
         self.assertEqual(self.sched.tick()["searched"], 0)
 
     def test_upgrade_started_when_expected_better(self):
-        self.build([self.movie_result()])
+        self.build([self.movie_result()], auto_upgrade=True)
         tid = self.movie()
         self.add_file(tid, None, 6)
         done = self.sched.tick()
@@ -241,13 +244,83 @@ class Tick(Base):
         self.assertEqual(self.store.one("SELECT purpose FROM downloads")["purpose"], "upgrade")
 
     def test_nothing_better_is_thirty_days(self):
-        self.build([self.movie_result()])  # a plain BluRay title is expected at T3 or worse
+        self.build([self.movie_result()], auto_upgrade=True)  # a plain BluRay title is expected at T3 or worse
         tid = self.movie()
         self.add_file(tid, None, 2)
         done = self.sched.tick()
         self.assertEqual((done["searched"], done["started"]), (1, 0))
         row = self.schedule(tid)
         self.assertEqual((row["last_outcome"], parse_time(row["next_at"]) - self.clock.t), ("nothing-better", timedelta(days=30)))
+
+    def test_an_upgrade_waits_to_be_asked(self):
+        self.build([self.movie_result()])
+        tid = self.movie()
+        self.add_file(tid, None, 6)
+        self.assertEqual(self.sched.tick()["searched"], 0)
+        self.assertEqual(self.sched.ask_upgrade(tid), 1)
+        self.assertEqual(self.sched.tick()["started"], 1)
+        self.assertEqual(self.store.one("SELECT purpose FROM downloads")["purpose"], "upgrade")
+
+    def test_an_upgrade_asked_is_searched_once(self):
+        self.build([self.movie_result()])  # expected at T3 or worse: nothing better than the T2 file
+        tid = self.movie()
+        self.add_file(tid, None, 2)
+        self.sched.ask_upgrade(tid)
+        self.assertEqual(self.sched.tick()["searched"], 1)
+        self.assertIsNone(self.schedule(tid)["upgrade_at"])
+        self.clock.t += timedelta(days=31)
+        self.assertEqual(self.sched.tick()["searched"], 0)
+
+    def test_nothing_to_upgrade_at_tier_1(self):
+        self.build()
+        tid = self.movie()
+        self.add_file(tid, None, 1)
+        self.assertEqual(self.sched.ask_upgrade(tid), 0)
+        self.assertEqual(self.sched.cancel_upgrade(tid), 0)
+
+    def test_an_asked_upgrade_can_be_cancelled(self):
+        self.build([self.movie_result()])
+        tid = self.movie()
+        self.add_file(tid, None, 6)
+        self.sched.ask_upgrade(tid)
+        self.assertEqual(self.sched.cancel_upgrade(tid), 1)
+        self.assertEqual(self.sched.tick()["searched"], 0)
+
+    def test_ask_upgrade_of_one_season(self):
+        self.build()
+        tid = self.store.upsert_title({"kind": "series", "tmdb_id": 9, "name": "Show", "original_language": "english",
+                                       "names": ["Show"], "wanted": 1, "source": "request"})
+        e1 = self.store.upsert_episode(tid, 1, 1, {"air_date": "2020-01-01", "wanted": 1})
+        e2 = self.store.upsert_episode(tid, 2, 1, {"air_date": "2020-01-01", "wanted": 1})
+        self.add_file(tid, e1, 4)
+        self.add_file(tid, e2, 4)
+        self.assertEqual(self.sched.ask_upgrade(tid, season=2), 1)
+        self.assertEqual([i.episode_id for i in self.sched._eligible()], [e2])
+
+    def test_stop_cancels_downloads_and_wants_nothing_more(self):
+        self.build([result("Show.S01E01.1080p.WEB.h264-GRP", hash_="s1")])
+        tid = self.store.upsert_title({"kind": "series", "tmdb_id": 10, "name": "Show", "original_language": "english",
+                                       "names": ["Show"], "wanted": 1, "source": "request"})
+        self.store.upsert_episode(tid, 1, 1, {"air_date": "2020-01-01", "wanted": 1})
+        self.store.upsert_episode(tid, 1, 2, {"air_date": "2020-01-01", "wanted": 1})
+        self.assertEqual(self.sched.tick()["started"], 1)
+        did = self.store.one("SELECT id FROM downloads")["id"]
+        self.assertEqual(self.sched.stop(tid), [did])
+        self.assertEqual(self.store.get("downloads", did)["state"], "removed")
+        self.assertEqual(self.store.get("titles", tid)["wanted"], 0)
+        self.assertEqual(self.store.q("SELECT * FROM schedule"), [])
+        self.clock.t += timedelta(days=1)
+        self.assertEqual(self.sched.tick()["searched"], 0)
+
+    def test_stop_one_season_keeps_the_others(self):
+        self.build()
+        tid = self.store.upsert_title({"kind": "series", "tmdb_id": 11, "name": "Show", "original_language": "english",
+                                       "names": ["Show"], "wanted": 1, "source": "request"})
+        self.store.upsert_episode(tid, 1, 1, {"air_date": "2020-01-01", "wanted": 1})
+        e2 = self.store.upsert_episode(tid, 2, 1, {"air_date": "2020-01-01", "wanted": 1})
+        self.sched.stop(tid, season=1, downloads=False)
+        self.assertEqual([i.episode_id for i in self.sched._eligible()], [e2])
+        self.assertEqual(self.store.get("titles", tid)["wanted"], 1)
 
     def test_dry_run_backs_off(self):
         self.build([self.movie_result()])
@@ -349,7 +422,7 @@ class Retry(Base):
 
 class Importing(Base):
     def test_completed_download_is_imported_and_upgrade_scheduled(self):
-        self.build([])
+        self.build([], auto_upgrade=True)
         tid = self.movie()
         did = self.store.insert("downloads", {"title_id": tid, "episode_ids": [], "search_id": None, "purpose": "missing",
                                               "release": {}, "state": "completed", "added_at": "2026-11-05T00:00:00+00:00"})

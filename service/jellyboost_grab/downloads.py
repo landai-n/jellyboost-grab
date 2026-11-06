@@ -374,18 +374,26 @@ class Downloads:
             except ClientError as e:
                 log.warning("cannot remove orphan %s: %s", tid, e)
 
+    # Deluge states in which a finished torrent is still seeding (or about to): kept. Queued (more torrents than
+    # Deluge's max_active_seeding, the newest first) or Paused (Deluge's own ratio rule, or by hand) means it has
+    # stopped seeding it.
+    SEEDING_STATES = ("Seeding", "Checking", "Allocating", "Moving", "Downloading")
+
+    def minimum_met(self, t: dict) -> bool:
+        """A private download is never removed before it has seeded the minimum time or reached the minimum ratio."""
+        return (float(t.get("ratio") or 0) >= self.conf.private_seed_ratio
+                or float(t.get("seeding_time") or 0) >= self.conf.private_seed_hours * 3600)
+
     def seeding(self, row: dict, t: dict | None) -> bool:
-        """A finished download from a private tracker seeds until it reaches the ratio or the seeding time (its file
-        was copied into the library, so the download folder copy can stay)."""
+        """A finished download from a private tracker keeps seeding (its file was copied into the library, so the
+        downloads folder copy can stay): always until its minimum is met, then as long as Deluge seeds it."""
         if not t or not self.conf.private(row.get("indexer")) or row["state"] not in ("imported", "rejected"):
             return False
-        ratio = float(t.get("ratio") or 0)
-        seeded = float(t.get("seeding_time") or 0)
-        return ratio < self.conf.private_seed_ratio and seeded < self.conf.private_seed_hours * 3600
+        return not self.minimum_met(t) or t.get("state") in self.SEEDING_STATES
 
     def _sweep(self, torrents: dict[str, dict] | None = None) -> set[str]:
-        """Remove the data of downloads whose import is over (a private one once it has seeded enough). Returns the
-        info hashes removed."""
+        """Remove the data of downloads whose import is over (a private one once it has stopped seeding, or for
+        free space). Returns the info hashes removed."""
         removed: set[str] = set()
         # a torrent another download still uses stays (a season pack taken over for another episode): removing it under
         # that download breaks Deluge 2.1 (a torrent left without its libtorrent handle, every status call failing)
@@ -393,17 +401,57 @@ class Downloads:
                             " AND NOT EXISTS (SELECT 1 FROM kv WHERE key='dl:'||d.id||':cleaned')"
                             " AND NOT EXISTS (SELECT 1 FROM downloads o WHERE o.info_hash=d.info_hash AND o.id != d.id"
                             " AND o.state IN ('queued','downloading','completed','importing'))")
+        seeds = []
         for row in rows:
-            if torrents is not None and self.seeding(row, torrents.get(row["info_hash"].lower())):
+            t = torrents.get(row["info_hash"].lower()) if torrents is not None else None
+            if torrents is not None and self.seeding(row, t):
+                seeds.append((row, t))
                 continue
-            try:
-                self.deluge.remove(row["info_hash"], True)
-            except ClientError as e:
-                log.warning("cannot remove torrent %s: %s", row["info_hash"], e)
-                continue
-            self.store.kv_put(f"dl:{row['id']}:cleaned", "1")
-            removed.add(row["info_hash"].lower())
+            if self._clean(row, removed) and t and self.conf.private(row.get("indexer")):
+                self.store.event("seeded", row["title_id"], None, row["id"], ratio=t.get("ratio"), state=t.get("state"),
+                                 hours=round(float(t.get("seeding_time") or 0) / 3600, 1))
+        self._make_room(seeds, removed)
         return removed
+
+    def _clean(self, row: dict, removed: set[str]) -> bool:
+        try:
+            self.deluge.remove(row["info_hash"], True)
+        except ClientError as e:
+            log.warning("cannot remove torrent %s: %s", row["info_hash"], e)
+            return False
+        self.store.kv_put(f"dl:{row['id']}:cleaned", "1")
+        removed.add(row["info_hash"].lower())
+        return True
+
+    def _make_room(self, seeds: list[tuple[dict, dict]], removed: set[str]) -> None:
+        """Below Conf.seed_min_free_gb free on the downloads disk, the oldest seeds past their minimum are removed."""
+        done = [(r, t) for r, t in seeds if self.minimum_met(t)]
+        if not done:
+            return
+        try:
+            short = self.conf.seed_min_free_gb * 1e9 - self.deluge.free_space(self.conf.downloads_deluge)
+        except (ClientError, TypeError, ValueError) as e:
+            log.debug("free space unknown: %s", e)
+            return
+        for row, t in sorted(done, key=lambda p: float(p[1].get("time_added") or 0)):
+            if short <= 0:
+                return
+            if self._clean(row, removed):
+                short -= int(t.get("total_wanted") or 0)
+                log.info("stopped seeding %s for free space", t.get("name"))
+                self.store.event("seeded", row["title_id"], None, row["id"], ratio=t.get("ratio"), freeSpace=True,
+                                 hours=round(float(t.get("seeding_time") or 0) / 3600, 1))
+
+    def stop_seeding(self, download_id: int) -> None:
+        """Remove a finished download's torrent and data now (the library file stays)."""
+        row = self.store.get("downloads", download_id)
+        if not row or not row.get("info_hash"):
+            raise KeyError(download_id)
+        if row["state"] not in FINAL:
+            raise ValueError("the download is not finished")
+        self.deluge.remove(row["info_hash"], True)
+        self.store.kv_put(f"dl:{download_id}:cleaned", "1")
+        self.store.event("seeded", row["title_id"], None, download_id, by="dashboard")
 
     # ---- remove
     def remove(self, download_id: int, blocklist: bool, reason: str) -> None:

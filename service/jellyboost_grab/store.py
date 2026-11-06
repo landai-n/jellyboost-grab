@@ -125,6 +125,9 @@ class Store:
             cols = {r[1] for r in self.c.execute("PRAGMA table_info(titles)")}
             if "runtime" not in cols:
                 self.c.execute("ALTER TABLE titles ADD COLUMN runtime INTEGER")
+            if "upgrade_at" not in {r[1] for r in self.c.execute("PRAGMA table_info(schedule)")}:
+                # when a better version was asked for (null: none asked; upgrades are searched only when asked)
+                self.c.execute("ALTER TABLE schedule ADD COLUMN upgrade_at TEXT")
 
     # ---- generic
     @staticmethod

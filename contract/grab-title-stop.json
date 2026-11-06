@@ -1,0 +1,99 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/titles/2/stop",
+    "body": {
+      "season": 1
+    },
+    "auth": "bearer"
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "id": 2,
+      "kind": "series",
+      "tmdbId": 200,
+      "imdbId": null,
+      "name": "Beta",
+      "year": 2019,
+      "originalLanguage": "swedish",
+      "status": null,
+      "releaseDate": null,
+      "available": true,
+      "wanted": true,
+      "source": "library",
+      "addedAt": "2026-11-06T07:54:38+00:00",
+      "requestedBy": null,
+      "hasFile": true,
+      "tier": 2,
+      "tierLabel": "T2",
+      "episodes": [
+        {
+          "id": 1,
+          "season": 1,
+          "episode": 1,
+          "name": "E1",
+          "airDate": "2020-01-01",
+          "wanted": false,
+          "file": {
+            "id": 3,
+            "path": "/media/series/Beta/Season 01/Beta.S01E01.mkv",
+            "size": 10,
+            "sceneName": "Alpha.2020.MULTi-GRP",
+            "streams": {
+              "audio": [
+                "english"
+              ],
+              "subs": []
+            },
+            "tier": 2,
+            "tierLabel": "T2",
+            "covers": [
+              "english"
+            ],
+            "state": "current",
+            "measuredAt": "2026-11-06T07:54:38+00:00",
+            "episodeId": 1,
+            "origin": "library",
+            "replacedAt": null
+          }
+        },
+        {
+          "id": 2,
+          "season": 1,
+          "episode": 2,
+          "name": "E2",
+          "airDate": "2020-01-08",
+          "wanted": false,
+          "file": null
+        },
+        {
+          "id": 3,
+          "season": 1,
+          "episode": 3,
+          "name": "E3",
+          "airDate": "2999-01-01",
+          "wanted": false,
+          "file": null
+        }
+      ],
+      "searching": false,
+      "downloading": false,
+      "upgradeRequested": 0,
+      "seasons": [
+        {
+          "season": 1,
+          "wanted": false,
+          "episodes": 3,
+          "aired": 2,
+          "onDisk": 1
+        }
+      ],
+      "downloads": [],
+      "schedule": [],
+      "cancelledDownloads": [
+        1
+      ]
+    }
+  }
+}

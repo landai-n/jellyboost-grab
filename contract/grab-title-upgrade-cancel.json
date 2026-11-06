@@ -1,0 +1,13 @@
+{
+  "request": {
+    "method": "DELETE",
+    "path": "/titles/1/upgrade",
+    "auth": "bearer"
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "items": 1
+    }
+  }
+}

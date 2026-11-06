@@ -1,0 +1,131 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/settings",
+    "auth": "bearer"
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "settings": [
+        {
+          "key": "maxDownloads",
+          "group": "downloads",
+          "type": "int",
+          "value": 3,
+          "default": 3,
+          "overridden": false,
+          "label": "Downloads at once",
+          "help": "Full downloads running together (probes and NFO reads do not count).",
+          "min": 1,
+          "max": 20,
+          "unit": null
+        },
+        {
+          "key": "autoUpgrade",
+          "group": "upgrades",
+          "type": "bool",
+          "value": false,
+          "default": false,
+          "overridden": false,
+          "label": "Upgrade files automatically",
+          "help": "Off: a file in the library is replaced by a better release only when asked (Find a better version). On: every file below tier 1 is searched again on its own.",
+          "min": null,
+          "max": null,
+          "unit": null
+        },
+        {
+          "key": "privateIndexers",
+          "group": "private",
+          "type": "text",
+          "value": "PrivateTracker",
+          "default": "PrivateTracker",
+          "overridden": false,
+          "label": "Private trackers",
+          "help": "Prowlarr indexers with a ratio to keep, comma-separated. At equal quality a public release wins; an upgrade takes only a checked single release from them, never a season pack.",
+          "min": null,
+          "max": null,
+          "unit": null
+        },
+        {
+          "key": "privateSeedHours",
+          "group": "private",
+          "type": "int",
+          "value": 72,
+          "default": 72,
+          "overridden": false,
+          "label": "Minimum seeding time",
+          "help": "A download from a private tracker is never removed before it has seeded this long or reached the ratio below. After that it keeps seeding until Deluge's queue stops it (more torrents than Deluge's maximum of active seeds) or the downloads disk runs low.",
+          "min": 0,
+          "max": 8760,
+          "unit": "hours"
+        },
+        {
+          "key": "privateSeedRatio",
+          "group": "private",
+          "type": "float",
+          "value": 1.0,
+          "default": 1.0,
+          "overridden": false,
+          "label": "Minimum ratio",
+          "help": "See the minimum seeding time: whichever comes first.",
+          "min": 0,
+          "max": 100,
+          "unit": null
+        },
+        {
+          "key": "seedMinFreeGb",
+          "group": "private",
+          "type": "int",
+          "value": 50,
+          "default": 50,
+          "overridden": false,
+          "label": "Free space to keep on the downloads disk",
+          "help": "Below it, the oldest seeds that met their minimum are removed first.",
+          "min": 0,
+          "max": 100000,
+          "unit": "GB"
+        },
+        {
+          "key": "followReturning",
+          "group": "library",
+          "type": "bool",
+          "value": true,
+          "default": true,
+          "overridden": false,
+          "label": "Follow returning series",
+          "help": "Series found in the library whose TMDB status is Returning Series take new episodes as they air.",
+          "min": null,
+          "max": null,
+          "unit": null
+        },
+        {
+          "key": "libraryHours",
+          "group": "library",
+          "type": "int",
+          "value": 6,
+          "default": 6,
+          "overridden": false,
+          "label": "Library rescan",
+          "help": "Hours between two reads of the library.",
+          "min": 1,
+          "max": 168,
+          "unit": "hours"
+        },
+        {
+          "key": "undoDays",
+          "group": "library",
+          "type": "int",
+          "value": 30,
+          "default": 30,
+          "overridden": false,
+          "label": "Keep replaced files",
+          "help": "Days a file replaced by an upgrade stays in the undo folder.",
+          "min": 0,
+          "max": 365,
+          "unit": "days"
+        }
+      ]
+    }
+  }
+}

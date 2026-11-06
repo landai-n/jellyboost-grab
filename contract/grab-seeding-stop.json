@@ -1,0 +1,13 @@
+{
+  "request": {
+    "method": "DELETE",
+    "path": "/seeding/2",
+    "auth": "bearer"
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "removed": true
+    }
+  }
+}

@@ -1,8 +1,10 @@
 """When to search, what to start, and how to back off. `tick()` is the whole loop body.
 
 An item is a movie (-1, -1 in `schedule`) or one episode. It is due when it is wanted and has no
-file (an unaired episode or an unreleased movie is not), or its current file is below tier 1,
-and its `next_at` has passed. Each search moves `next_at` along the backoff ladder."""
+file (an unaired episode or an unreleased movie is not), or its current file is below tier 1 and a
+better version was asked for (`schedule.upgrade_at`, or every file with Conf.auto_upgrade), and its
+`next_at` has passed. Each search moves `next_at` along the backoff ladder. An upgrade asked for is
+searched once: it ends when that search finds nothing better, or when the file it brings is tier 1."""
 from __future__ import annotations
 
 import logging
@@ -91,12 +93,15 @@ class Scheduler:
                 self._after_import(after)
 
     def _after_import(self, d: dict) -> None:
-        """Imported: done, unless the file is still below tier 1, then an upgrade search is due now."""
+        """Imported: done, unless the file is still below tier 1, then an upgrade search is due now (searched only
+        when upgrades are on or one was asked for)."""
         for item_row in self._items_of(d):
             tid, season, episode, ep_id = item_row
             f = self.store.current_file(tid, ep_id)
             low = bool(f and f.get("tier") is not None and f["tier"] > 1)
             self._set(tid, season, episode, self._now() if low else self._now() + NOTHING_BETTER, 0, "imported")
+            if not low:
+                self.upgrade_done(tid, season, episode)
 
     # ---- after a rejected or stalled download: the next candidate of the same search
     def _retry_dead(self, done: dict) -> None:
@@ -119,20 +124,37 @@ class Scheduler:
             else:
                 s = self.store.get("searches", d["search_id"])
                 self._backoff(items, s["outcome"] if s else "exhausted")
+                for tid, season, episode, _ep in items:
+                    self.upgrade_done(tid, season, episode)  # no candidate left: the upgrade asked for is over
 
     def _still_needed(self, items: list[tuple]) -> bool:
-        for tid, _s, _e, ep_id in items:
+        for tid, season, episode, ep_id in items:
             f = self.store.current_file(tid, ep_id)
             if f is None and self.store.archived_file(tid, ep_id):
                 continue
-            if f is None or (f.get("tier") or 0) > 1:
+            if f is None or ((f.get("tier") or 0) > 1 and self.upgrading(tid, season, episode)):
                 return True
         return False
+
+    # ---- upgrades: only when asked (or Conf.auto_upgrade)
+    def upgrading(self, title_id: int, season: int, episode: int) -> bool:
+        if self.conf.auto_upgrade:
+            return True
+        row = self.store.one("SELECT upgrade_at FROM schedule WHERE title_id=? AND season=? AND episode=?",
+                             (title_id, season, episode))
+        return bool(row and row["upgrade_at"])
+
+    def upgrade_done(self, title_id: int, season: int, episode: int) -> None:
+        self.store.x("UPDATE schedule SET upgrade_at=NULL WHERE title_id=? AND season=? AND episode=?",
+                     (title_id, season, episode))
 
     # ---- due items
     def _eligible(self) -> list[Item]:
         now = self._now()
         out: list[Item] = []
+        auto = self.conf.auto_upgrade
+        asked = {(r["title_id"], r["season"], r["episode"])
+                 for r in self.store.q("SELECT title_id, season, episode FROM schedule WHERE upgrade_at IS NOT NULL")}
         for t in self.store.q(
                 "SELECT t.id, t.wanted, t.release_date, f.id fid, f.tier ftier,"
                 " EXISTS (SELECT 1 FROM files a WHERE a.title_id=t.id AND a.episode_id IS NULL AND a.state='archived') archived"
@@ -144,7 +166,7 @@ class Scheduler:
                 rel = parse_time(t["release_date"])
                 if t["wanted"] and (rel is None or rel <= now):
                     out.append(Item(t["id"], MOVIE, MOVIE, None, "missing"))
-            elif t["ftier"] is not None and t["ftier"] > 1:
+            elif t["ftier"] is not None and t["ftier"] > 1 and (auto or (t["id"], MOVIE, MOVIE) in asked):
                 out.append(Item(t["id"], MOVIE, MOVIE, None, "upgrade"))
         targets = {}
         for r in self.store.q("SELECT key, value FROM kv WHERE key LIKE 'season:%'"):
@@ -162,6 +184,8 @@ class Scheduler:
                     continue
                 if e["wanted"] and aired(e["air_date"], now):
                     out.append(Item(e["title_id"], e["season"], e["episode"], e["id"], "missing"))
+            elif not (auto or (e["title_id"], e["season"], e["episode"]) in asked):
+                continue
             elif e["ftier"] is not None and e["ftier"] > 1:
                 out.append(Item(e["title_id"], e["season"], e["episode"], e["id"], "upgrade"))
             elif (target := targets.get((e["title_id"], e["season"]))) and \
@@ -235,6 +259,8 @@ class Scheduler:
                 self._started(covered, "downloading")
                 return
             outcome = self.store.get("searches", s["id"])["outcome"]  # dry-run or exhausted
+        if it.reason == "upgrade":
+            self.upgrade_done(*it.key)  # asked once, searched once
         if outcome == "nothing-better":
             self._set(*it.key, self._now() + NOTHING_BETTER, 0, outcome)
         else:
@@ -280,6 +306,72 @@ class Scheduler:
         if now - self._last_purge >= timedelta(days=1):
             self._last_purge = now
             self._step("undo purge", self.importer.purge_undo)
+
+    # ---- asked from the dashboard
+    def ask_upgrade(self, title_id: int, season: int | None = None, episode: int | None = None,
+                    by: str | None = None) -> int:
+        """Search a better version of the title's files below tier 1 (of one season or episode), now; and of a season
+        episode behind its season's target release. Returns the number of items."""
+        t = self.store.get("titles", title_id)
+        if not t:
+            raise LookupError(f"no title {title_id}")
+        if t["kind"] == "movie":
+            f = self.store.current_file(title_id, None)
+            keys = [(title_id, MOVIE, MOVIE)] if f and (f.get("tier") or 0) > 1 else []
+        else:
+            targets = {int(r["key"].split(":")[2]): r["value"] for r in
+                       self.store.q("SELECT key, value FROM kv WHERE key LIKE ?", (f"season:{title_id}:%",))}
+            keys = []
+            for e in self.store.q(
+                    "SELECT e.season, e.episode, f.tier, f.scene_name FROM episodes e JOIN files f ON f.episode_id=e.id"
+                    " AND f.state='current' WHERE e.title_id=?", (title_id,)):
+                if (season is not None and e["season"] != season) or (episode is not None and e["episode"] != episode):
+                    continue
+                target = targets.get(e["season"])
+                if (e["tier"] or 0) > 1 or (target and (parse(e["scene_name"] or "").group or "").lower() != target):
+                    keys.append((title_id, e["season"], e["episode"]))
+        now = self._iso(self._now())
+        for tid, sea, ep in keys:
+            self.store.x(
+                "INSERT INTO schedule(title_id,season,episode,next_at,attempts,upgrade_at) VALUES(?,?,?,?,0,?)"
+                " ON CONFLICT(title_id,season,episode) DO UPDATE SET next_at=excluded.next_at, attempts=0,"
+                " upgrade_at=excluded.upgrade_at", (tid, sea, ep, now, now))
+        if keys:
+            self.store.event("upgrade-requested", title_id, season=season, episode=episode, items=len(keys),
+                             requestedBy=by)
+        return len(keys)
+
+    def cancel_upgrade(self, title_id: int, season: int | None = None) -> int:
+        sql, args = "UPDATE schedule SET upgrade_at=NULL WHERE title_id=? AND upgrade_at IS NOT NULL", (title_id,)
+        if season is not None:
+            sql, args = sql + " AND season=?", (title_id, season)
+        return self.store.x(sql, args)
+
+    def stop(self, title_id: int, season: int | None = None, downloads: bool = True) -> list[int]:
+        """Stop working on a title (or one season): nothing more is wanted, followed, searched or upgraded, and its
+        running downloads are cancelled (not blocklisted) unless `downloads` is false. Files in the library stay.
+        Returns the cancelled download ids."""
+        t = self.store.get("titles", title_id)
+        if not t:
+            raise LookupError(f"no title {title_id}")
+        if season is None:
+            self.store.update("titles", title_id, {"wanted": 0})  # a series: no longer follows new episodes
+            self.store.x("UPDATE episodes SET wanted=0 WHERE title_id=?", (title_id,))
+            self.store.x("DELETE FROM schedule WHERE title_id=?", (title_id,))
+        else:
+            self.store.x("UPDATE episodes SET wanted=0 WHERE title_id=? AND season=?", (title_id, season))
+            self.store.x("DELETE FROM schedule WHERE title_id=? AND season=?", (title_id, season))
+        cancelled = []
+        if downloads:
+            ids = None if season is None else {r["id"] for r in self.store.q(
+                "SELECT id FROM episodes WHERE title_id=? AND season=?", (title_id, season))}
+            for d in self.store.q(f"SELECT id, episode_ids FROM downloads WHERE title_id=? AND state IN ({_in(ACTIVE)})",
+                                  (title_id,)):
+                if ids is None or set(d["episode_ids"] or []) & ids:
+                    self.downloads.remove(d["id"], blocklist=False, reason="stopped from the dashboard")
+                    cancelled.append(d["id"])
+        self.store.event("stopped", title_id, season=season, cancelled=cancelled)
+        return cancelled
 
     # ---- requests
     def request(self, kind: str, tmdb_id: int, seasons: list[int] | None = None, requested_by: str | None = None) -> dict:

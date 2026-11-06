@@ -52,11 +52,13 @@ class Conf:
     library_hours: float = 6
     tmdb_hours: float = 24
     follow_returning: bool = True     # series in the library follow new episodes when TMDB says "Returning Series"
+    auto_upgrade: bool = False        # files below tier 1 are searched again on their own (else only when asked)
     # ---- private trackers (ratio): a public release wins at equal quality, upgrades take checked single releases only,
-    # and what is downloaded from them seeds until either target is reached
+    # and what is downloaded from them seeds at least until either minimum is reached, then until Deluge's queue stops it
     private_indexers: str = "PrivateTracker"  # comma-separated Prowlarr indexer names
     private_seed_ratio: float = 1.0
     private_seed_hours: float = 72
+    seed_min_free_gb: float = 50      # below this on the downloads disk, the oldest seeds past their minimum go first
     # ---- stall watchdog (as arr-releases)
     grace: int = 600
     stall_min: int = 3600

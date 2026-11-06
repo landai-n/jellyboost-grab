@@ -139,7 +139,8 @@ class Builders(Case):
         self.assertIsNone(future["tierLabel"])
         self.assertEqual(set(s), {"id", "kind", "tmdbId", "imdbId", "name", "year", "originalLanguage", "status",
                                   "releaseDate", "available", "wanted", "source", "hasFile", "tier", "tierLabel",
-                                  "episodes", "searching", "downloading", "addedAt", "requestedBy"})
+                                  "episodes", "searching", "downloading", "addedAt", "requestedBy",
+                                  "upgradeRequested"})
 
     def test_series_summary_available_needs_aired_episode(self):
         t = {"id": 1, "kind": "series", "tmdb_id": 5, "name": "S", "wanted": 0, "source": "library"}

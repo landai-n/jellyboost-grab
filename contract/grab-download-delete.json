@@ -24,8 +24,11 @@
       "expectedTier": 2,
       "expectedTierLabel": "T2",
       "searchId": 1,
-      "addedAt": "2026-11-05T10:52:28+00:00",
-      "error": null
+      "addedAt": "2026-11-06T07:54:38+00:00",
+      "error": null,
+      "titleName": "Beta",
+      "private": true,
+      "episodes": "S01E02"
     }
   }
 }

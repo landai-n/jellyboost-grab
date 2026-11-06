@@ -20,7 +20,7 @@
         "available": true,
         "wanted": true,
         "source": "library",
-        "addedAt": "2026-11-05T10:52:28+00:00",
+        "addedAt": "2026-11-06T07:54:38+00:00",
         "requestedBy": null,
         "hasFile": true,
         "tier": 3,
@@ -32,7 +32,8 @@
           "wanted": 1
         },
         "searching": false,
-        "downloading": false
+        "downloading": false,
+        "upgradeRequested": 0
       },
       {
         "id": 2,
@@ -47,7 +48,7 @@
         "available": true,
         "wanted": true,
         "source": "library",
-        "addedAt": "2026-11-05T10:52:28+00:00",
+        "addedAt": "2026-11-06T07:54:38+00:00",
         "requestedBy": null,
         "hasFile": true,
         "tier": 2,
@@ -59,7 +60,8 @@
           "wanted": 3
         },
         "searching": false,
-        "downloading": true
+        "downloading": true,
+        "upgradeRequested": 0
       }
     ]
   }

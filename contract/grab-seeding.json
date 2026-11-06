@@ -1,0 +1,39 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/seeding",
+    "auth": "bearer"
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "deluge": {
+        "connected": true,
+        "maxActiveSeeding": 145,
+        "seeding": 1,
+        "queued": 0,
+        "freeGb": 737.0,
+        "minFreeGb": 50
+      },
+      "torrents": [
+        {
+          "downloadId": 2,
+          "titleId": 2,
+          "titleName": "Beta",
+          "episodes": "S01E01",
+          "release": "Beta.S01.MULTi.1080p.WEB.EAC3.5.1.AV1-BYOR",
+          "indexer": "PrivateTracker",
+          "private": true,
+          "state": "Seeding",
+          "ratio": 0.42,
+          "seedingHours": 30.0,
+          "size": 15032385536,
+          "uploaded": 6442450944,
+          "addedAt": "2026-11-06T07:54:38+00:00",
+          "minimumMet": false,
+          "status": "Seeds at least until 72 h or ratio 1.0"
+        }
+      ]
+    }
+  }
+}

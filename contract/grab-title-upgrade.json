@@ -1,0 +1,14 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/titles/1/upgrade",
+    "body": {},
+    "auth": "bearer"
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "items": 1
+    }
+  }
+}

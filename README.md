@@ -1,6 +1,6 @@
 # jellyboost-grab
 
-A service that finds, downloads, checks and imports the releases that serve the household's languages best, for Jellyboost. It replaces Sonarr and Radarr (see [DESIGN.md](DESIGN.md); the module contract is [BUILD.md](BUILD.md)). Jellyboost asks it for titles over its HTTP API; it reads the library from Jellyboost, searches through Prowlarr, downloads with Deluge, measures the result with ffprobe, imports it in the layout Jellyfin already uses, and keeps upgrading files until they reach tier 1.
+A service that finds, downloads, checks and imports the releases that serve the household's languages best, for Jellyboost. It replaces Sonarr and Radarr (see [DESIGN.md](DESIGN.md); the module contract is [BUILD.md](BUILD.md)). Jellyboost asks it for titles over its HTTP API; it reads the library from Jellyboost, searches through Prowlarr, downloads with Deluge, measures the result with ffprobe, and imports it in the layout Jellyfin already uses. A file below tier 1 is upgraded when someone asks for a better version (Jellyboost's dashboard), or always with `autoUpgrade`.
 
 Python, standard library only, one container (plus ffmpeg for ffprobe). The repository also holds `align/`, the alignment worker (`jellyboost-align`: ffsubsync, alass, mkvmerge), a separate image with no network.
 
@@ -19,7 +19,7 @@ CONTRACT.md is the source of truth for both directions. In short:
 
 ## Configuration
 
-Settings are `JBG_*` environment variables (all in `service/jellyboost_grab/config.py`). The ones that matter:
+Settings are `JBG_*` environment variables (all in `service/jellyboost_grab/config.py`). Those marked ★ can also be changed from Jellyboost's dashboard (Jellyboost > Grab settings, `PATCH /settings`): the dashboard's value is kept in grab's database and wins over the variable until it is reset. The ones that matter:
 
 | Variable | Default | |
 | --- | --- | --- |
@@ -34,10 +34,12 @@ Settings are `JBG_*` environment variables (all in `service/jellyboost_grab/conf
 | `JBG_DB`, `JBG_TOKEN_FILE` | `/data/grab.db`, `/data/token` | The data volume. |
 | `JBG_TMDB_KEY` | empty | Optional override. Normally the key comes from Jellyboost (`GET /Jellyboost/Services/Tmdb`), is cached, and is fetched again daily or when TMDB answers 401. |
 | `JBG_DRY_RUN` | `0` | `1`: search, plan, download nothing. |
-| `JBG_PRIVATE_INDEXERS` | `PrivateTracker` | Prowlarr indexers of private trackers (comma-separated). At equal quality a public release wins there; an upgrade takes only a checked single release from them (NFO, probe or the group's record; no season pack); what they give seeds before grab removes it. |
-| `JBG_PRIVATE_SEED_RATIO` / `JBG_PRIVATE_SEED_HOURS` | `1.0` / `72` | A private download seeds until it reaches either. |
+| `JBG_AUTO_UPGRADE` ★ | `0` | `1`: every file below tier 1 is searched again on its own. Off, a file is replaced only after "Find a better version". |
+| `JBG_PRIVATE_INDEXERS` ★ | `PrivateTracker` | Prowlarr indexers of private trackers (comma-separated). At equal quality a public release wins there; an upgrade takes only a checked single release from them (NFO, probe or the group's record; no season pack). |
+| `JBG_PRIVATE_SEED_RATIO` / `JBG_PRIVATE_SEED_HOURS` ★ | `1.0` / `72` | The minimum: a private download is never removed before it reaches either. After that it keeps seeding until Deluge's queue stops it (more than Deluge's `max_active_seeding` torrents) or Deluge pauses it. |
+| `JBG_SEED_MIN_FREE_GB` ★ | `50` | Below this free on the downloads disk, the oldest seeds past their minimum are removed. |
 | `JBG_IMPORT_ROOT` | empty | Imports go there instead of the library (rollout test). |
-| `JBG_TICK`, `JBG_LIBRARY_HOURS`, `JBG_MAX_DOWNLOADS`, `JBG_SEARCH_GAP`, `JBG_UNDO_DAYS`, `JBG_FOLLOW_RETURNING` | see `config.py` | |
+| `JBG_MAX_DOWNLOADS` ★, `JBG_LIBRARY_HOURS` ★, `JBG_UNDO_DAYS` ★, `JBG_FOLLOW_RETURNING` ★, `JBG_TICK`, `JBG_SEARCH_GAP` | see `config.py` | |
 
 Mounts: the library at `/media` (rw), the host's `/mnt/downloads` at `/downloads` (rw), Prowlarr's `config.xml` at `/config/prowlarr.xml` (ro), the Deluge password file at `/config/deluge.password` (ro), grab's own folder of the services volume, and a data volume at `/data`. The image runs as `1001:1002`, the owner of the library and of Deluge's files. `/mnt/downloads` must let that user create `jellyboost-grab` in it (or create the folder once, owned by 1001:1002).
 
@@ -111,6 +113,11 @@ Errors are `{"error": "..."}` with 400, 401, 404, 405, 409 (500 for a bug).
 | `GET /downloads` | `state=active\|all`, `titleId` | `[Download]` |
 | `DELETE /downloads/{id}` | `?blocklist=1` | removes it |
 | `GET /events` | `after`, `limit` | `[Event]` |
+| `GET /settings`, `PATCH /settings` | `{key: value or null}` | the settings marked ★, with defaults and help |
+| `GET /seeding`, `DELETE /seeding/{downloadId}` | | finished downloads still seeding, Deluge's queue; stop one now |
+| `GET /wanted` | | titles with something missing, an upgrade asked for, or a download running |
+| `POST /titles/{id}/stop` | `{season?, downloads?}` | stops wanting, following and searching; cancels its downloads |
+| `POST`/`DELETE /titles/{id}/upgrade` | `{season?, episode?}` | asks for (cancels) a better version of the files below tier 1 |
 | `GET /reliability` | `kind=group\|indexer` | `{key: counts}` |
 | `GET /priors` | `group` | per group and class: `n` and feature rates |
 

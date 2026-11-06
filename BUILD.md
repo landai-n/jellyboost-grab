@@ -31,7 +31,9 @@ Nothing may import or call Sonarr, Radarr or arr-releases: this repository is se
   - A missing episode takes the season's group when its release is as good as the best.
   - An upgrade from another, better group moves the season: that group becomes its target (`kv season:<title>:<season>`), and the other episodes are searched again at once. They take the target's release when it is better, or as good and losing nothing, so the season ends up one release; one the target can't match stays as it is.
   - An upgrade by a season pack covers the whole season and is imported whole or not at all: no episode may get worse, and the equal ones come along.
-- **Private trackers keep a ratio** (`conf.private_indexers`): a public release wins at equal quality; an upgrade takes from them only a single release with a grounded estimate, never a season pack; a finished download from them seeds until `private_seed_ratio` or `private_seed_hours` before grab removes it.
+- **Upgrades only when asked** (`conf.auto_upgrade` off, the default): a file in the library is replaced only after someone asked for a better version (`POST /titles/{id}/upgrade`, `schedule.upgrade_at`). An item asked for is searched once: the request ends when that search finds nothing better or no candidate is left, or when the file it brings is tier 1 (a better file still below tier 1 is searched again within the same request). A season moved by an asked upgrade has its other episodes asked too, so it stays one release. Missing items are always searched.
+- **Private trackers keep a ratio** (`conf.private_indexers`): a public release wins at equal quality; an upgrade takes from them only a single release with a grounded estimate, never a season pack. A finished download from them is never removed before it reached `private_seed_ratio` or `private_seed_hours` (whichever first); after that it seeds as long as Deluge seeds it, and is removed once Deluge queues it (more torrents than its `max_active_seeding`; new torrents go to the top) or pauses it. Below `seed_min_free_gb` free on the downloads disk, the oldest seeds past their minimum are removed first.
+- **Settings from the dashboard** (`settings.py`): a few `Conf` fields (`GET /settings`) can be changed over the API; they are stored in `kv` (`setting:<field>`) and applied over the environment's value at start and at once on a change.
 - **The current file is never removed without a measured better one.** The replaced file moves to `conf.undo_dir` for `undo_days`, as `files.state='replaced'` with `undo_path`.
 - **Library layout** (what Jellyfin expects, unchanged): `movies/<Name> (<year>)/<release name>.<ext>` and `series/<Name>/Season <N>/<release name>.<ext>`. When the title already has a folder (`titles.folder`), use it. File names keep the release name; sidecar subtitles keep their language suffix (`<release name>.en.srt`).
 - **Events:** every state change calls `store.event(kind, title_id, episode_id, download_id, **data)`.
@@ -107,12 +109,13 @@ Nothing may import or call Sonarr, Radarr or arr-releases: this repository is se
   - `tick()` every `conf.tick`:
     1. `downloads.poll()` and the stall watchdog;
     2. import the completed downloads;
-    3. walk the due items in `schedule`: wanted and missing, or below tier 1 and not tried within backoff;
+    3. walk the due items in `schedule`: wanted and missing, or below tier 1 with an upgrade asked for (or `auto_upgrade`), and not tried within backoff;
     4. search them and start the pick (at most `max_downloads` running);
     5. update the schedule.
   - Backoff: 1 h, 6 h, 1 day, then 7 days. After a 'nothing-better', 30 days. A new episode's first search waits until 6 hours after its air date. A movie waits until its `release_date`.
   - A rejected or stalled download leads to the next candidate of the same search (up to `max_attempts`) before falling back to backoff.
   - `request(kind, tmdb_id, seasons, requested_by) -> title`: create or update the title from TMDB, mark wanted, and schedule now. It's used by the API.
+  - `ask_upgrade(title_id, season, episode)`, `cancel_upgrade(title_id, season)` and `stop(title_id, season, downloads)`: the dashboard's "Find a better version", its cancel, and "Stop" (nothing wanted, followed or searched any more, running downloads cancelled without blocklist; the files stay).
   - Library sync every `conf.library_hours`, and undo purge daily.
 
 ### D. API and process: `api.py`, `__main__.py`, Dockerfile, deploy
@@ -138,6 +141,12 @@ Nothing may import or call Sonarr, Radarr or arr-releases: this repository is se
 | `GET /downloads` | `state=active\|all`, `titleId` | `[Download]`: id, titleId, episodeIds, purpose, title, indexer, state, progress, size, sizeLeft, rate, eta, expected tier label. `progress` is 0-100 (the store keeps a 0-1 ratio), `sizeLeft = size - done`; see CONTRACT.md §2 |
 | `DELETE /downloads/{id}` | `?blocklist=1` | removes it |
 | `GET /events` | `after`, `limit` | `[Event]` |
+| `GET /settings`, `PATCH /settings` | PATCH: `{key: value or null}` (null: back to the environment's) | `{settings: [{key, group, type, value, default, overridden, label, help, min, max, unit}]}` |
+| `GET /seeding` | | `{deluge: {connected, maxActiveSeeding, seeding, queued, freeGb, minFreeGb} or null, torrents: [{downloadId, titleId, titleName, episodes, release, indexer, private, state, ratio, seedingHours, size, uploaded, addedAt, minimumMet, status}]}`: finished downloads still in Deluge |
+| `DELETE /seeding/{downloadId}` | | removes the torrent and its data now (409 when the download is not finished) |
+| `GET /wanted` | | `[{titleId, kind, name, year, tmdbId, requestedBy, source, follow, missing, upgrades, downloads, nextAt, lastAt, lastOutcome, seasons: [{season, missing, upgrades}]}]` |
+| `POST /titles/{id}/stop` | `{season?, downloads?: true}` | `Title` plus `cancelledDownloads` |
+| `POST /titles/{id}/upgrade`, `DELETE /titles/{id}/upgrade` | POST `{season?, episode?, requestedBy?}`; DELETE `?season=` | `{items}`; 409 when nothing is below tier 1 |
 | `GET /reliability` | `kind=group\|indexer` | `{key: counts}` |
 | `GET /priors` | `group` | per group and class: n and feature rates |
 

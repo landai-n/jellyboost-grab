@@ -121,6 +121,14 @@ class Deluge:
             if "not found" not in str(e).lower():
                 raise
 
+    def queue(self) -> dict:
+        """Deluge's queue settings and the free space where it downloads."""
+        cfg = self.call("core.get_config_values", ["max_active_seeding", "max_active_limit", "download_location"]) or {}
+        return cfg
+
+    def free_space(self, path: str) -> int:
+        return int(self.call("core.get_free_space", path) or 0)
+
     def files(self, tid: str) -> list[dict]:
         st = self.call("web.get_torrent_status", tid, ["files", "save_path", "name"]) or {}
         return [{"path": f"{st.get('save_path', '').rstrip('/')}/{f['path']}", "size": f.get("size", 0)}

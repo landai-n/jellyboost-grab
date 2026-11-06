@@ -1,0 +1,35 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/wanted",
+    "auth": "bearer"
+  },
+  "response": {
+    "status": 200,
+    "body": [
+      {
+        "titleId": 2,
+        "kind": "series",
+        "name": "Beta",
+        "year": 2019,
+        "tmdbId": 200,
+        "requestedBy": null,
+        "source": "library",
+        "follow": true,
+        "missing": 1,
+        "upgrades": 0,
+        "downloads": 1,
+        "nextAt": null,
+        "lastAt": null,
+        "lastOutcome": null,
+        "seasons": [
+          {
+            "season": 1,
+            "missing": 1,
+            "upgrades": 0
+          }
+        ]
+      }
+    ]
+  }
+}

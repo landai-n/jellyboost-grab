@@ -23,6 +23,7 @@ from .api import Api, search_json, serve
 from .config import read_secret
 from .nfo import NfoReader
 from .prowlarr import Prowlarr
+from .settings import Settings
 from .store import Store
 
 log = logging.getLogger("jellyboost-grab")
@@ -42,10 +43,12 @@ class Parts:
     importer: object
     searcher: object
     scheduler: object
+    settings: Settings
 
     def api(self) -> Api:
         return Api(self.conf, self.store, self.scheduler, self.searcher, self.downloads, self.importer, self.library,
-                   jellyboost=self.link, prowlarr=self.prowlarr, deluge=self.deluge, degraded=self.degraded)
+                   jellyboost=self.link, prowlarr=self.prowlarr, deluge=self.deluge, degraded=self.degraded,
+                   settings=self.settings)
 
 
 def build(conf: config.Conf) -> Parts:
@@ -72,6 +75,7 @@ def build(conf: config.Conf) -> Parts:
         degraded.append("deluge-password")
         conf.dry_run, conf.nfo_reads, conf.probe_reads = True, False, False
     store = Store(conf.db)
+    settings = Settings(conf, store)  # the dashboard's values over the environment's
     jellyboost = Jellyboost(conf.jellyboost_url, conf.token)
     key = TmdbKey(jellyboost, conf.tmdb_key)
     tmdb = Tmdb(key)
@@ -85,7 +89,7 @@ def build(conf: config.Conf) -> Parts:
     searcher = Searcher(conf, store, prowlarr, nfo, downloads)
     scheduler = Scheduler(conf, store, searcher, downloads, importer, library, tmdb=tmdb)
     return Parts(conf, store, jellyboost, Link(jellyboost), degraded, prowlarr, deluge, library, downloads, importer,
-                 searcher, scheduler)
+                 searcher, scheduler, settings)
 
 
 RETRY = 30  # seconds between two tries to reach Jellyboost

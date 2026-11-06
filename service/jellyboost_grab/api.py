@@ -15,10 +15,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Callable
 from urllib.parse import parse_qs, urlsplit
 
-from . import tiers
+from . import __version__, tiers
 
 from . import store as st
 from .config import Conf
+from .settings import Settings
 
 log = logging.getLogger("jellyboost-grab.api")
 
@@ -67,7 +68,19 @@ def title_summary(t: dict, agg: dict, today: str) -> dict:
             "releaseDate": t.get("release_date"), "available": available, "wanted": bool(t.get("wanted")),
             "source": t["source"], "addedAt": t.get("added_at"), "requestedBy": t.get("requested_by"), "hasFile": bool(files.get("n")), "tier": tier,
             "tierLabel": tiers.label(tier) if files.get("n") else None, "episodes": counts,
-            "searching": bool(agg.get("searching")), "downloading": bool(agg.get("downloads"))}
+            "searching": bool(agg.get("searching")), "downloading": bool(agg.get("downloads")),
+            "upgradeRequested": agg.get("upgrades") or 0}
+
+
+def episodes_label(eps: list[dict]) -> str | None:
+    """What a download covers, for people: S01E02, S01 (10 episodes), S01-S02 (20 episodes); None for a movie."""
+    if not eps:
+        return None
+    if len(eps) == 1:
+        return f"S{eps[0]['season']:02d}E{eps[0]['episode']:02d}"
+    seasons = sorted({e["season"] for e in eps})
+    span = f"S{seasons[0]:02d}" + (f"-S{seasons[-1]:02d}" if len(seasons) > 1 else "")
+    return f"{span} ({len(eps)} episodes)"
 
 
 def seasons_json(episodes: list[dict], on_disk: set[int], today: str) -> list[dict]:
@@ -178,8 +191,10 @@ def _int(v, what: str) -> int:
 
 class Api:
     def __init__(self, conf: Conf, store: st.Store, scheduler, searcher, downloads, importer, library,
-                 jellyboost=None, prowlarr=None, deluge=None, health_ttl: float = 10, degraded: list[str] | None = None):
+                 jellyboost=None, prowlarr=None, deluge=None, health_ttl: float = 10, degraded: list[str] | None = None,
+                 settings: Settings | None = None):
         self.conf, self.store = conf, store
+        self.settings = settings or Settings(conf, store)
         self.scheduler, self.searcher, self.downloads = scheduler, searcher, downloads
         self.importer, self.library = importer, library
         self.degraded = list(degraded or [])  # reasons the service runs with less than all its parts
@@ -204,6 +219,14 @@ class Api:
             ("GET", r"/downloads", self.download_list),
             ("DELETE", r"/downloads/(\d+)", self.download_delete),
             ("GET", r"/events", self.events),
+            ("GET", r"/settings", self.settings_get),
+            ("PATCH", r"/settings", self.settings_patch),
+            ("GET", r"/seeding", self.seeding),
+            ("DELETE", r"/seeding/(\d+)", self.seeding_stop),
+            ("GET", r"/wanted", self.wanted),
+            ("POST", r"/titles/(\d+)/stop", self.title_stop),
+            ("POST", r"/titles/(\d+)/upgrade", self.title_upgrade),
+            ("DELETE", r"/titles/(\d+)/upgrade", self.title_upgrade_cancel),
             ("GET", r"/reliability", self.reliability),
             ("GET", r"/priors", self.priors),
         ]:
@@ -281,7 +304,22 @@ class Api:
             out.setdefault(r["title_id"], {})["downloads"] = r["n"]
         for r in s.q(f"SELECT DISTINCT title_id FROM schedule {cond}{join}next_at<=?", (*arg, now)):
             out.setdefault(r["title_id"], {})["searching"] = True
+        for r in s.q(f"SELECT title_id, COUNT(*) n FROM schedule {cond}{join}upgrade_at IS NOT NULL GROUP BY title_id", arg):
+            out.setdefault(r["title_id"], {})["upgrades"] = r["n"]
         return out
+
+    def _downloads_json(self, rows: list[dict]) -> list[dict]:
+        """download_json plus the title's name, the episodes in a line and whether the indexer is a private tracker."""
+        names = {t["id"]: t["name"] for t in self.store.q(
+            f"SELECT id, name FROM titles WHERE id IN ({','.join('?' * len(rows))})", tuple(d["title_id"] for d in rows))} \
+            if rows else {}
+        ids = sorted({i for d in rows for i in (d.get("episode_ids") or [])})
+        eps = {e["id"]: e for e in self.store.q(
+            f"SELECT id, season, episode FROM episodes WHERE id IN ({','.join('?' * len(ids))})", tuple(ids))} if ids else {}
+        return [download_json(d) | {"titleName": names.get(d["title_id"]), "private": self.conf.private(d.get("indexer")),
+                                    "episodes": episodes_label(sorted((eps[i] for i in d.get("episode_ids") or [] if i in eps),
+                                                                      key=lambda e: (e["season"], e["episode"])))}
+                for d in rows]
 
     def _summary(self, t: dict, aggs: dict[int, dict]) -> dict:
         return title_summary(t, aggs.get(t["id"], {}), self._today())
@@ -296,11 +334,12 @@ class Api:
         out["episodes"] = [episode_json(e, file_summary(files[e["id"]], self.conf) if e["id"] in files else None)
                            for e in eps]
         out["seasons"] = seasons_json(eps, set(files), today)
-        out["downloads"] = [download_json(d) for d in self.store.q(
+        out["downloads"] = self._downloads_json(self.store.q(
             f"SELECT * FROM downloads WHERE title_id=? AND state IN ({','.join('?' * len(ACTIVE))}) ORDER BY id",
-            (title_id, *ACTIVE))]
+            (title_id, *ACTIVE)))
         out["schedule"] = [{"season": r["season"], "episode": r["episode"], "nextAt": r["next_at"],
-                            "attempts": r["attempts"], "lastAt": r["last_at"], "lastOutcome": r["last_outcome"]}
+                            "attempts": r["attempts"], "lastAt": r["last_at"], "lastOutcome": r["last_outcome"],
+                            "upgradeRequestedAt": r["upgrade_at"]}
                            for r in self.store.q("SELECT * FROM schedule WHERE title_id=? ORDER BY season, episode",
                                                  (title_id,))]
         return out
@@ -333,7 +372,7 @@ class Api:
                 "files": s.one("SELECT COUNT(*) n FROM files WHERE state='current'")["n"],
                 "downloadsActive": s.one(f"SELECT COUNT(*) n FROM downloads WHERE state IN "
                                          f"({','.join('?' * len(ACTIVE))})", ACTIVE)["n"],
-                "dryRun": self.conf.dry_run, "degraded": self.degraded}
+                "dryRun": self.conf.dry_run, "degraded": self.degraded, "version": __version__}
 
     def titles(self, q, b) -> list[dict]:
         where, args = [], []
@@ -543,7 +582,7 @@ class Api:
             args.append(_int(q["titleId"], "titleId"))
         rows = self.store.q("SELECT * FROM downloads" + (" WHERE " + " AND ".join(where) if where else "")
                             + " ORDER BY id DESC LIMIT 500", tuple(args))
-        return [download_json(d) for d in rows]
+        return self._downloads_json(rows)
 
     def download_delete(self, download_id, q, b) -> dict:
         d = self.store.get("downloads", download_id)
@@ -552,7 +591,7 @@ class Api:
         if d["state"] in DONE:
             raise ApiError(409, f"download is already {d['state']}")
         self.downloads.remove(download_id, blocklist=_flag(q.get("blocklist", "0")), reason="removed through the API")
-        return download_json(self.store.get("downloads", download_id))
+        return self._downloads_json([self.store.get("downloads", download_id)])[0]
 
     def events(self, q, b) -> list[dict]:
         limit = max(1, min(_int(q.get("limit", 200), "limit"), 1000))
@@ -566,6 +605,134 @@ class Api:
 
     def priors(self, q, b) -> list[dict]:
         return prior_rates(self.store.priors_list(), q.get("group"))
+
+    # ---- the dashboard
+    def settings_get(self, q, b) -> dict:
+        return self.settings.get()
+
+    def settings_patch(self, q, b) -> dict:
+        return self.settings.patch(b)
+
+    def seeding(self, q, b) -> dict:
+        """Finished downloads whose torrent is still in Deluge (a private one seeding), and Deluge's queue."""
+        deluge, conf = getattr(self.downloads, "deluge", None), self.conf
+        torrents, info = {}, None
+        try:
+            torrents = deluge.torrents()
+            cfg = deluge.queue() or {}
+            states = [t.get("state") for t in torrents.values()]
+            info = {"connected": True, "maxActiveSeeding": cfg.get("max_active_seeding"),
+                    "seeding": states.count("Seeding"), "queued": states.count("Queued"),
+                    "freeGb": round(deluge.free_space(conf.downloads_deluge) / 1e9, 1), "minFreeGb": conf.seed_min_free_gb}
+        except Exception as e:  # noqa: BLE001 - Deluge down: the page still shows
+            log.info("seeding: Deluge: %s", e)
+        rows = self.store.q(
+            f"SELECT * FROM downloads d WHERE state IN ({','.join('?' * len(DONE))}) AND info_hash IS NOT NULL"
+            " AND NOT EXISTS (SELECT 1 FROM kv WHERE key='dl:'||d.id||':cleaned') ORDER BY id DESC", DONE)
+        rows = [r for r in rows if r["info_hash"].lower() in torrents]
+        out = []
+        for d, j in zip(rows, self._downloads_json(rows)):
+            t = torrents[d["info_hash"].lower()]
+            met = self.downloads.minimum_met(t) if j["private"] else True
+            if not j["private"]:
+                status = "Removed at the next check"
+            elif not met:
+                status = f"Seeds at least until {conf.private_seed_hours:g} h or ratio {conf.private_seed_ratio:.1f}"
+            elif t.get("state") in self.downloads.SEEDING_STATES:
+                status = "Minimum met: seeds until Deluge queues it or the disk runs low"
+            else:
+                status = "Minimum met, no longer seeding: removed at the next check"
+            out.append({"downloadId": d["id"], "titleId": d["title_id"], "titleName": j["titleName"],
+                        "episodes": j["episodes"], "release": j["title"], "indexer": d.get("indexer"),
+                        "private": j["private"], "state": t.get("state"), "ratio": round(float(t.get("ratio") or 0), 2),
+                        "seedingHours": round(float(t.get("seeding_time") or 0) / 3600, 1),
+                        "size": t.get("total_wanted"), "uploaded": t.get("total_uploaded"), "addedAt": d.get("added_at"),
+                        "minimumMet": met, "status": status})
+        return {"deluge": info, "torrents": out}
+
+    def seeding_stop(self, download_id, q, b) -> dict:
+        d = self.store.get("downloads", download_id)
+        if not d:
+            raise ApiError(404, f"no download {download_id}")
+        if d["state"] not in DONE:
+            raise ApiError(409, "the download is not finished: cancel it instead")
+        self.downloads.stop_seeding(download_id)
+        return {"removed": True}
+
+    def wanted(self, q, b) -> list[dict]:
+        """Titles grab works on: something wanted and missing, an upgrade asked for, or a download running."""
+        s, today = self.store, self._today()
+        per: dict[int, dict] = {}
+
+        def season(tid: int, n: int) -> dict:
+            row = per.setdefault(tid, {"missing": 0, "upgrades": 0, "seasons": {}})
+            return row["seasons"].setdefault(n, {"season": n, "missing": 0, "upgrades": 0})
+
+        for r in s.q("SELECT t.id FROM titles t WHERE t.kind='movie' AND t.wanted=1"
+                     " AND (t.release_date IS NULL OR substr(t.release_date,1,10)<=?)"
+                     " AND NOT EXISTS (SELECT 1 FROM files f WHERE f.title_id=t.id AND f.state IN ('current','archived'))",
+                     (today,)):
+            per.setdefault(r["id"], {"missing": 0, "upgrades": 0, "seasons": {}})["missing"] = 1
+        for r in s.q("SELECT e.title_id, e.season, COUNT(*) n FROM episodes e JOIN titles t ON t.id=e.title_id"
+                     " WHERE t.kind='series' AND e.wanted=1 AND e.air_date IS NOT NULL AND substr(e.air_date,1,10)<=?"
+                     " AND NOT EXISTS (SELECT 1 FROM files f WHERE f.episode_id=e.id AND f.state IN ('current','archived'))"
+                     " GROUP BY e.title_id, e.season", (today,)):
+            season(r["title_id"], r["season"])["missing"] += r["n"]
+            per[r["title_id"]]["missing"] += r["n"]
+        for r in s.q("SELECT title_id, season, COUNT(*) n FROM schedule WHERE upgrade_at IS NOT NULL GROUP BY title_id, season"):
+            if r["season"] != st.MOVIE:
+                season(r["title_id"], r["season"])["upgrades"] += r["n"]
+            per.setdefault(r["title_id"], {"missing": 0, "upgrades": 0, "seasons": {}})["upgrades"] += r["n"]
+        running = {r["title_id"]: r["n"] for r in s.q(
+            f"SELECT title_id, COUNT(*) n FROM downloads WHERE state IN ({','.join('?' * len(ACTIVE))}) GROUP BY title_id",
+            ACTIVE)}
+        for tid in running:
+            per.setdefault(tid, {"missing": 0, "upgrades": 0, "seasons": {}})
+        if not per:
+            return []
+        ids = tuple(per)
+        marks = ",".join("?" * len(ids))
+        titles = {t["id"]: t for t in s.q(f"SELECT * FROM titles WHERE id IN ({marks})", ids)}
+        nxt = {r["title_id"]: r for r in s.q(f"SELECT title_id, MIN(next_at) next_at FROM schedule WHERE title_id IN ({marks})"
+                                              " GROUP BY title_id", ids)}
+        last = {r["title_id"]: r for r in s.q(
+            f"SELECT title_id, last_at, last_outcome FROM schedule s WHERE title_id IN ({marks}) AND last_at IS NOT NULL"
+            " AND last_at=(SELECT MAX(last_at) FROM schedule o WHERE o.title_id=s.title_id)", ids)}
+        out = []
+        for tid, row in per.items():
+            t = titles.get(tid)
+            if not t:
+                continue
+            out.append({"titleId": tid, "kind": t["kind"], "name": t["name"], "year": t.get("year"), "tmdbId": t["tmdb_id"],
+                        "requestedBy": t.get("requested_by"), "source": t["source"],
+                        "follow": t["kind"] == "series" and bool(t["wanted"]), "missing": row["missing"],
+                        "upgrades": row["upgrades"], "downloads": running.get(tid, 0),
+                        "nextAt": (nxt.get(tid) or {}).get("next_at"), "lastAt": (last.get(tid) or {}).get("last_at"),
+                        "lastOutcome": (last.get(tid) or {}).get("last_outcome"),
+                        "seasons": [row["seasons"][k] for k in sorted(row["seasons"])]})
+        return sorted(out, key=lambda r: (r["name"] or "").lower())
+
+    def title_stop(self, title_id, q, b) -> dict:
+        self._title_row(title_id)
+        season = _int(b["season"], "season") if b.get("season") is not None else None
+        cancelled = self.scheduler.stop(title_id, season=season, downloads=bool(b.get("downloads", True)))
+        return self._title_json(title_id) | {"cancelledDownloads": cancelled}
+
+    def title_upgrade(self, title_id, q, b) -> dict:
+        self._title_row(title_id)
+        season = _int(b["season"], "season") if b.get("season") is not None else None
+        episode = _int(b["episode"], "episode") if b.get("episode") is not None else None
+        if episode is not None and season is None:
+            raise ApiError(400, "episode needs a season")
+        n = self.scheduler.ask_upgrade(title_id, season, episode, by=b.get("requestedBy"))
+        if not n:
+            raise ApiError(409, "nothing below tier 1")
+        return {"items": n}
+
+    def title_upgrade_cancel(self, title_id, q, b) -> dict:
+        self._title_row(title_id)
+        season = _int(q["season"], "season") if q.get("season") is not None else None
+        return {"items": self.scheduler.cancel_upgrade(title_id, season)}
 
 
 # ---------------------------------------------------------------- HTTP

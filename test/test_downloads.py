@@ -72,6 +72,11 @@ class FakeDeluge:
     def remove(self, tid, with_data):
         self.removed.append((tid, with_data))
 
+    free = 10 ** 13
+
+    def free_space(self, path):
+        return self.free
+
 
 def cand(title, raw=None, **kw):
     raw = {"title": title, "indexer": "idx", "size": 2 * GB, "infoHash": "abc123", **(raw or {})}
@@ -286,16 +291,43 @@ class Poll(Base):
         self.assertIn(("abc123", True), self.deluge.removed)
 
 
-    def test_a_private_download_seeds_before_it_is_removed(self):
+    def test_a_private_download_seeds_until_deluge_queues_it(self):
         did = self.start_movie()
         self.store.update("downloads", did, {"state": "imported", "indexer": "PrivateTracker"})
         self.deluge.live = {"abc123": {"state": "Seeding", "ratio": 0.4, "seeding_time": 3600, "label": "jellyboost-grab",
                                        "time_added": self.now - 9999}}
         self.dl.poll()
         self.assertEqual(self.deluge.removed, [])  # still seeding, and not taken for an orphan
+        self.deluge.live["abc123"]["state"] = "Queued"
+        self.dl.poll()
+        self.assertEqual(self.deluge.removed, [])  # queued before its minimum: kept, Deluge may seed it again
         self.deluge.live["abc123"]["ratio"] = 1.2
+        self.deluge.live["abc123"]["state"] = "Seeding"
+        self.dl.poll()
+        self.assertEqual(self.deluge.removed, [])  # past its minimum, still seeding: kept
+        self.deluge.live["abc123"]["state"] = "Queued"
         self.dl.poll()
         self.assertEqual(self.deluge.removed, [("abc123", True)])
+
+    def test_low_disk_removes_the_oldest_seeds_past_their_minimum(self):
+        rows = []
+        for h, age, ratio in (("old", 9000, 2.0), ("new", 5000, 2.0), ("young", 8000, 0.1)):
+            rows.append(self.store.insert("downloads", {"title_id": self.movie["id"], "episode_ids": [], "purpose": "missing", "release": {},
+                                                        "state": "imported", "indexer": "PrivateTracker", "info_hash": h,
+                                                        "added_at": "2026-11-05T12:00:00+00:00"}))
+            self.deluge.live[h] = {"state": "Seeding", "ratio": ratio, "seeding_time": 3600, "label": "jellyboost-grab",
+                                   "time_added": self.now - age, "total_wanted": 30 * GB}
+        self.conf.seed_min_free_gb = 50
+        self.deluge.free = 40 * GB  # 10 GB short: one 30 GB seed is enough
+        self.dl.poll()
+        self.assertEqual(self.deluge.removed, [("old", True)])
+
+    def test_stop_seeding(self):
+        did = self.start_movie()
+        self.store.update("downloads", did, {"state": "imported", "indexer": "PrivateTracker"})
+        self.dl.stop_seeding(did)
+        self.assertEqual(self.deluge.removed, [("abc123", True)])
+        self.assertEqual(self.store.kv_get(f"dl:{did}:cleaned"), "1")
 
     def test_a_torrent_of_ours_no_download_tracks_is_removed_after_an_hour(self):
         self.deluge.live = {"lost": {"label": "jellyboost-grab", "time_added": self.now - 4000, "state": "Downloading"},

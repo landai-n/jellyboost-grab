@@ -26,6 +26,7 @@ sys.path.insert(0, HERE)
 import test_api  # noqa: E402
 import test_search  # noqa: E402
 from jellyboost_grab import api, config, jellyboost, store as st  # noqa: E402
+from jellyboost_grab.downloads import Downloads  # noqa: E402
 from jellyboost_grab.scheduler import Scheduler  # noqa: E402
 from jellyboost_grab.search import Searcher  # noqa: E402
 
@@ -74,9 +75,29 @@ def load(name):
 
 
 # ---------------------------------------------------------------- the world the grab scenarios run in
+class FakeDeluge:
+    def torrents(self):
+        return {"c" * 40: {"state": "Seeding", "ratio": 0.42, "seeding_time": 30 * 3600, "total_wanted": 14 * test_search.GB,
+                           "total_uploaded": 6 * test_search.GB, "label": "jellyboost-grab"}}
+
+    def queue(self):
+        return {"max_active_seeding": 145, "max_active_limit": 250}
+
+    def free_space(self, path):
+        return 737 * 10 ** 9
+
+
 class FakeDownloads:
-    def __init__(self, store):
-        self.store, self.removed = store, []
+    SEEDING_STATES = Downloads.SEEDING_STATES
+
+    def __init__(self, store, conf):
+        self.store, self.removed, self.conf, self.deluge = store, [], conf, FakeDeluge()
+
+    def minimum_met(self, t):
+        return Downloads.minimum_met(self, t)
+
+    def stop_seeding(self, download_id):
+        self.store.kv_put(f"dl:{download_id}:cleaned", "1")
 
     def start(self, title, episode_ids, candidate, purpose, search_id):
         raise AssertionError("a contract scenario started a download")
@@ -112,7 +133,7 @@ class World(test_api.Case):
         self.conf.nfo_reads = self.conf.probe_reads = False
         results = [test_search.result(BYOR, "PrivateTracker", 32, 14 * test_search.GB, hash_="b" * 40),
                    test_search.result(GRACE, "PublicTracker", 5, 900 * test_search.MB, hash_="a" * 40)]
-        self.dl = FakeDownloads(self.store)
+        self.dl = FakeDownloads(self.store, self.conf)
         self.searcher = Searcher(self.conf, self.store, test_search.FakeProwlarr(results), None, self.dl,
                                  fetch_torrent=lambda r: None, clock=lambda: NOW)
         self.sched = Scheduler(self.conf, self.store, self.searcher, self.dl, self.importer, self.api.library,
@@ -142,6 +163,10 @@ class World(test_api.Case):
             "release": {"title": GRACE}, "state": "downloading", "progress": 0.425, "size": 900 * 1024 * 1024,
             "rate": 2_000_000, "eta": 300, "expected": {"likelyTier": 2, "likelyLabel": "T2"},
             "search_id": self.search_row["id"], "added_at": st.now()})
+        self.done_id = self.store.insert("downloads", {
+            "title_id": self.series_id, "episode_ids": [self.eps[0]], "purpose": "missing", "indexer": "PrivateTracker",
+            "release": {"title": BYOR}, "state": "imported", "info_hash": "c" * 40, "size": 14 * test_search.GB,
+            "added_at": st.now()})
         self.store.bump("group:BYOR", grabbed=2, imported=1)
         self.store.bump("indexer:PrivateTracker", grabbed=2)
         self.store.event("searched", self.series_id, self.eps[1], outcome="picked")
@@ -239,6 +264,47 @@ def s_reliability(w):
 @scenario
 def s_priors(w):
     return "GET", "/priors", None, True
+
+
+@scenario
+def s_settings(w):
+    return "GET", "/settings", None, True
+
+
+@scenario
+def s_settings_patch(w):
+    return "PATCH", "/settings", {"autoUpgrade": True, "maxDownloads": 4}, True
+
+
+@scenario
+def s_seeding(w):
+    return "GET", "/seeding", None, True
+
+
+@scenario
+def s_seeding_stop(w):
+    return "DELETE", f"/seeding/{w.done_id}", None, True
+
+
+@scenario
+def s_wanted(w):
+    return "GET", "/wanted", None, True
+
+
+@scenario
+def s_title_stop(w):
+    return "POST", f"/titles/{w.series_id}/stop", {"season": 1}, True
+
+
+@scenario
+def s_title_upgrade(w):
+    return "POST", f"/titles/{w.movie_id}/upgrade", {}, True
+
+
+@scenario
+def s_title_upgrade_cancel(w):
+    w.sched.ask_upgrade(w.movie_id)
+    return "DELETE", f"/titles/{w.movie_id}/upgrade", None, True
 
 
 @scenario
