@@ -181,6 +181,8 @@ class Importer:
         its tier: {language, fileId, reachesTier} when dubs are on, else None."""
         if not self.conf.combine_dubs or row.get("purpose") != "upgrade" or len(ready) != 1:
             return None
+        if self.conf.private(row.get("indexer")):
+            return None  # a private tracker's release is never a mere donor
         _entry, _ep, _v, _side, _m, streams, _tier, current, _reason, hard = ready[0]
         if hard or not current:
             return None  # a wrong length or no video: not the same film

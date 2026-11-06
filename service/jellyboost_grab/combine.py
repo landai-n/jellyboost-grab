@@ -124,8 +124,8 @@ def useful_audio(current: dict, original_language: str | None) -> list[tuple[str
 def dub_plan(current: dict, others: list[Candidate], original_language: str | None, private=lambda c: False) -> dict | None:
     """Donors of one missing audio track for the file in the library (`current`: a files row with streams, tier and
     scene_name): the candidates that likely carry an audio language the file lacks, when adding it lowers the tier.
-    Best first: the tier it reaches, a checked estimate, the same kind of source as the file, a public tracker,
-    then the smaller download. None when no audio track would help."""
+    Best first: the tier it reaches, a checked estimate, the same kind of source as the file, then the smaller
+    download. The caller leaves private trackers' releases out. None when no audio track would help."""
     cs = current.get("streams") or {}
     cur_tier = current.get("tier") or tiers.measure(tiers.Streams(audio=list(cs.get("audio", [])),
                                                                   subs=list(cs.get("subs", []))), original_language).tier

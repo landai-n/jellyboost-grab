@@ -283,9 +283,9 @@ class Searcher:
         the pick turns out no better once measured."""
         if not current or season_search:
             return
-        priv = lambda c: self.conf.private(c.raw.get("indexer"))  # noqa: E731
-        donors = [c for c in whole if not (priv(c) and (c.release.pack or not c.estimate.grounded))]
-        dp = combine.dub_plan(current, donors, target.original_language, priv)
+        # never a private tracker's release: its picture is the reason to download it, not one audio track (and ratio)
+        donors = [c for c in whole if not self.conf.private(c.raw.get("indexer"))]
+        dp = combine.dub_plan(current, donors, target.original_language)
         if dp:
             out["dubPlan"] = dp
 

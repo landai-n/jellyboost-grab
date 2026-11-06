@@ -38,8 +38,8 @@ class Plan(unittest.TestCase):
                   cand("Movie.2020.MULTi.1080p.WEB-B", {"fr_audio": 0.9}, size=9 * 10 ** 9),
                   cand("Movie.2020.MULTi.1080p.WEB-C", {"fr_audio": 0.9}, indexer="PrivateTracker"),
                   cand("Movie.2020.MULTi.1080p.WEB-D", {"fr_audio": 0.9}, grounded=False)]
-        p = combine.dub_plan(self.current, donors, "swedish", private=lambda c: c.raw["indexer"] == "PrivateTracker")
-        self.assertEqual([d["title"][-1] for d in p["donors"]], ["B", "C", "A"])
+        p = combine.dub_plan(self.current, donors, "swedish")
+        self.assertEqual([d["title"][-1] for d in p["donors"]], ["C", "B", "A"])  # C is smaller than B
 
     def test_nothing_when_no_audio_would_help(self):
         full = {**self.current, "streams": test_importer.FULL, "tier": 1}

@@ -424,6 +424,15 @@ class Donor(Base):
                          {"language": "french", "fileId": cur, "reachesTier": 1})
         self.assertTrue(self.store.blocked(self.movie["id"]))  # never picked again as an upgrade
 
+    def test_a_private_trackers_release_is_never_a_donor(self):
+        self.conf.combine_dubs = True
+        self.add_current(self.movie, None, os.path.join(self.lib, "movies/Movie (2020)/old.mkv"),
+                         {"audio": ["swedish"], "subs": ["english", "french"]})
+        did = self.download(self.movie, [], [(f"{TITLE}.mkv", "video")])
+        self.store.update("downloads", did, {"purpose": "upgrade", "indexer": "PrivateTracker"})
+        self.measures[f"{TITLE}.mkv"] = {"streams": {"audio": ["swedish", "french"], "subs": ["french"]}}
+        self.assertEqual(self.imp.run(did)["state"], "rejected")
+
     def test_without_dubs_it_is_rejected(self):
         self.add_current(self.movie, None, os.path.join(self.lib, "movies/Movie (2020)/old.mkv"),
                          {"audio": ["swedish"], "subs": ["english", "french"]})
