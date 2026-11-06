@@ -173,6 +173,18 @@ class Tick(Base):
         self.clock.t = datetime(2026, 11, 10, 1, tzinfo=timezone.utc)
         self.assertEqual(self.sched.tick()["searched"], 1)
 
+    def test_an_episode_behind_its_season_release_is_searched_even_at_t1(self):
+        self.build()
+        tid = self.store.upsert_title({"kind": "series", "tmdb_id": 8, "name": "Show", "original_language": "english",
+                                       "names": ["Show"], "wanted": 1, "source": "request"})
+        e1, e2 = (self.store.upsert_episode(tid, 1, n, {"air_date": "2020-01-01", "wanted": 1}) for n in (1, 2))
+        for eid, name in ((e1, "Show.S01E01.1080p.WEB-NEW"), (e2, "Show.S01E02.1080p.WEB-OLD")):
+            self.store.insert("files", {"title_id": tid, "episode_id": eid, "path": f"/lib/{name}.mkv", "scene_name": name,
+                                        "tier": 1, "state": "current", "origin": "library"})
+        self.assertEqual([i.episode_id for i in self.sched._eligible()], [])
+        self.store.kv_put(f"season:{tid}:1", "new")  # the season moved to NEW (importer.py)
+        self.assertEqual([(i.episode_id, i.reason) for i in self.sched._eligible()], [(e2, "upgrade")])
+
     def test_episode_waits_six_hours_after_air_date(self):
         self.build([result("Show.S01E01.1080p.WEB.h264-GRP", hash_="s1")])
         tid = self.store.upsert_title({"kind": "series", "tmdb_id": 7, "name": "Show", "original_language": "english",

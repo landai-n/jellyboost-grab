@@ -137,6 +137,14 @@ class CoupleOfLies(unittest.TestCase):
         self.assertEqual(out["outcome"], "nothing-better")
         self.assertEqual(out["decision"]["plan"]["likelyTier"], 1)
 
+    def test_an_upgrade_pack_covers_the_whole_season(self):
+        add_file(self.store, self.tid, self.ids[(1, 1)], "A.Couple.of.Lies.S01E01.old", {"audio": ["swedish"], "subs": []})
+        s, _ = searcher(self.store, [result("A Couple of Lies S01 1080p WEB h264-GRACE", "PublicTracker", 9, 4 * GB, hash_="c" * 40)])
+        out = s.decide(self.tid, 1, 1, reason="upgrade")
+        self.assertEqual(out["outcome"], "picked")
+        # E01 to E04 all have a file (E01 the old one): the pack replaces them all, imported whole or not at all
+        self.assertEqual(sorted(out["decision"]["pick"]["episodeIds"]), sorted(self.ids.values()))
+
     def test_target_names_and_season_size(self):
         s, _ = searcher(self.store, self.results)
         s.decide(self.tid, 1, 1)
@@ -185,6 +193,8 @@ class CoupleOfLies(unittest.TestCase):
         add_file(self.store, self.tid, self.ids[(1, 1)], "A.Couple.of.Lies.S01E01.old", {"audio": ["swedish"], "subs": []}, tier=likely + 1)
         out = s.decide(self.tid, 1, 1)
         self.assertEqual((out["outcome"], out["decision"]["pick"]["title"]), ("picked", GRACE))
+        # E02-E04 are BYOR: a better group may move the season (the rest follows once it is imported)
+        self.assertIn("moves season 1 from byor to grace", out["decision"]["pick"]["notes"])
         # a current file as good as the pick: nothing better
         self.store.x("UPDATE files SET tier=? WHERE episode_id=?", (likely, self.ids[(1, 1)]))
         self.assertEqual(s.decide(self.tid, 1, 1)["outcome"], "nothing-better")

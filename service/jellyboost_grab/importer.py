@@ -15,6 +15,7 @@ from . import tiers
 from . import downloads as dl
 from .config import Conf
 from .release import parse
+from .search import season_key
 from .store import Store, now
 
 log = logging.getLogger("jellyboost-grab.importer")
@@ -113,7 +114,7 @@ class Importer:
         videos = [f for f in saved if f["kind"] == "video"]
         subs = [f for f in saved if f["kind"] == "sub"]
         episodes = [e for e in (self.store.get("episodes", i) for i in row.get("episode_ids") or []) if e]
-        measured, imported, dirs = [], [], []
+        measured, imported, dirs, ready = [], [], [], []
         for v in videos:
             ep = self._episode_for(v["path"], episodes, title)
             mine = [s for s in subs if dl.sub_belongs(s["path"], v["path"], len(videos))]
@@ -133,7 +134,14 @@ class Importer:
             tier = tiers.measure(streams, title.get("original_language")).tier
             entry.update(streams=streams.to_dict(), tier=tier, covers=tiers.covers(streams, title.get("original_language")))
             current = self.store.current_file(title["id"], ep["id"] if ep else None)
-            reason = self._duration_problem(m, title, current) or judge(current, streams, tier, title.get("original_language"))
+            hard = self._duration_problem(m, title, current)
+            reason = hard or judge(current, streams, tier, title.get("original_language"))
+            if reason and not hard and self._follows_season(row, title, ep, current, streams, tier):
+                reason = None  # as good, and it brings the episode in line with its season's release
+            ready.append((entry, ep, v, side, m, streams, tier, current, reason, hard))
+        if self._season_upgrade(row, title, episodes):
+            ready = self._season_verdict(ready, title)
+        for entry, ep, v, side, m, streams, tier, current, reason, _hard in ready:
             if reason:
                 entry.update(accepted=False, reason=reason)
                 continue
@@ -144,6 +152,7 @@ class Importer:
             entry["dest"] = dest
         self.store.update("downloads", row["id"], {"measured": measured, "updated_at": now()})
         if imported:
+            self._season_moved(row, title, [e for e in episodes if any(i["episodeId"] == e["id"] for i in imported)])
             self.store.update("downloads", row["id"], {"state": "imported", "finished_at": now()})
             self._refresh(dirs)
             return {"state": "imported", "imported": len(imported), "rejected": len(measured) - len(imported)}
@@ -157,6 +166,79 @@ class Importer:
         self.store.event("rejected", title["id"], measured[0]["episodeId"] if measured else None, row["id"],
                          reason=reason, streams=first)
         return {"state": "rejected", "reason": reason}
+
+    def _follows_season(self, row: dict, title: dict, ep: dict | None, current: dict | None, streams, tier: int) -> bool:
+        """An episode of the season's target release (set when an upgrade moved the season) as good as the current
+        file of another release, losing nothing: imported so that the season is one release."""
+        if not (ep and current and row.get("grp")):
+            return False
+        target = self.store.kv_get(season_key(title["id"], ep["season"]))
+        cur_group = (parse(current.get("scene_name") or "").group or "").lower()
+        if not target or row["grp"].lower() != target or cur_group == target:
+            return False
+        cs = current.get("streams") or {}
+        lost = tiers.lost(tiers.Streams(audio=list(cs.get("audio", [])), subs=list(cs.get("subs", []))), streams,
+                          title.get("original_language"))
+        return tier <= (current.get("tier") or tiers.FLOOR) and not lost
+
+    def _season_moved(self, row: dict, title: dict, imported: list[dict]) -> None:
+        """An upgrade from another group than the rest of the season moved it: that group becomes the season's target,
+        and its other episodes are searched again now, to follow (search.py accepts the target's release at an equal tier)."""
+        if title["kind"] != "series" or row.get("purpose") != "upgrade" or not row.get("grp") or not imported:
+            return
+        group = row["grp"].lower()
+        for season in {e["season"] for e in imported}:
+            key = season_key(title["id"], season)
+            if self.store.kv_get(key) == group:
+                continue
+            others = self.store.q(
+                "SELECT e.id, e.episode, f.scene_name FROM episodes e JOIN files f ON f.episode_id=e.id AND f.state='current'"
+                " WHERE e.title_id=? AND e.season=?", (title["id"], season))
+            behind = [o for o in others if (parse(o["scene_name"] or "").group or "").lower() != group
+                      and o["id"] not in {e["id"] for e in imported}]
+            if not behind:
+                if self.store.kv_get(key) is not None:
+                    self.store.kv_put(key, group)  # the whole season is this release now (a pack): it is the target
+                continue
+            self.store.kv_put(key, group)
+            self.store.event("season-target", title["id"], None, row["id"], season=season, group=group,
+                             behind=[o["episode"] for o in behind])
+            log.info("%s season %s moves to %s: %d other episode(s) to follow", title.get("name"), season, group, len(behind))
+            self.store.x("UPDATE schedule SET next_at=? WHERE title_id=? AND season=?",
+                         (self._clock().isoformat(timespec="seconds"), title["id"], season))
+
+    @staticmethod
+    def _season_upgrade(row: dict, title: dict, episodes: list[dict]) -> bool:
+        """A pack that upgrades a season (search.py covers the whole season with it): imported whole or not at all."""
+        return title["kind"] == "series" and row.get("purpose") == "upgrade" and len(episodes) > 1
+
+    def _season_verdict(self, ready: list[tuple], title: dict) -> list[tuple]:
+        """A season stays one release: the pack's episodes are imported together when none gets worse and the season
+        gains (an episode better, or the season one release again); an episode as good as its current file comes along.
+        Otherwise none is, with the reason of the first that blocks."""
+        lang = title.get("original_language")
+        blocking, gain = None, False
+        for entry, ep, v, side, m, streams, tier, current, reason, hard in ready:
+            if hard:
+                blocking = blocking or f"S{ep['season']:02d}E{ep['episode']:02d}: {hard}"
+                continue
+            if reason is None:
+                gain = True
+                continue
+            cur_tier = (current or {}).get("tier") or tiers.FLOOR
+            cs = (current or {}).get("streams") or {}
+            lost = tiers.lost(tiers.Streams(audio=list(cs.get("audio", [])), subs=list(cs.get("subs", []))), streams, lang)
+            if tier > cur_tier or (lost and cur_tier < tiers.FLOOR):
+                blocking = blocking or f"S{ep['season']:02d}E{ep['episode']:02d}: {reason}"
+        groups = {parse(c[7]["scene_name"] or "").group for c in ready if c[7] and c[7].get("scene_name")}
+        known = groups - {None}
+        gain = gain or len(known) > 1 or bool(known and None in groups)  # the season is mixed today: one release is a gain
+        why = (f"the season would not stay one release: {blocking}" if blocking
+               else None if gain else "not better: as good as the season's current files")
+        out = []
+        for entry, ep, v, side, m, streams, tier, current, reason, hard in ready:
+            out.append((entry, ep, v, side, m, streams, tier, current, why, hard))
+        return out
 
     def _episode_for(self, path: str, episodes: list[dict], title: dict) -> dict | None:
         if title["kind"] == "movie":

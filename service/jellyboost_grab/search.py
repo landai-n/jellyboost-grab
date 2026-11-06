@@ -83,6 +83,25 @@ class Searcher:
             ids.append(also)
         return ids
 
+    def _season_group(self, title_id: int, season: int, other_than: int | None) -> str | None:
+        """The release the season follows, lower case: its target (set when an upgrade moved it to a better group, see
+        importer.py), else the group the season's other current files share; None when they are mixed, unknown (a
+        renamed file) or absent."""
+        target = self.store.kv_get(season_key(title_id, season))
+        if target:
+            return target
+        rows = self.store.q("SELECT f.scene_name FROM files f JOIN episodes e ON e.id=f.episode_id WHERE f.title_id=?"
+                            " AND e.season=? AND f.state='current' AND e.id IS NOT ?", (title_id, season, other_than))
+        groups = {(parse(r["scene_name"] or "").group or "").lower() for r in rows}
+        return groups.pop() if len(groups) == 1 and "" not in groups else None
+
+    def _season_ids(self, title_id: int, season: int) -> list[int]:
+        """Every episode a season pack replaces: those with a current file and the aired, wanted ones without."""
+        have = [r["id"] for r in self.store.q(
+            "SELECT DISTINCT e.id, e.episode FROM episodes e JOIN files f ON f.episode_id=e.id AND f.state='current'"
+            " WHERE e.title_id=? AND e.season=? ORDER BY e.episode", (title_id, season))]
+        return have + [i for i in self._missing_ids(title_id, season, None) if i not in have]
+
     # ---- the search
     def decide(self, title_id: int, season: int | None = None, episode: int | None = None,
                reason: str = "manual", reuse: bool = False) -> dict:
@@ -114,7 +133,7 @@ class Searcher:
                           "current": {"fileId": current["id"], "tier": cur_tier, "label": tiers.label(cur_tier)}
                           if current else None}
         try:
-            decision.update(self._decide(title, target, ep_row, cur_tier, purpose, reuse))
+            decision.update(self._decide(title, target, ep_row, cur_tier, purpose, reuse, current))
             outcome = decision.pop("outcome")
         except Exception as e:  # noqa: BLE001 - recorded, the caller decides
             log.warning("search %s: %s", title.get("name"), e)
@@ -141,7 +160,7 @@ class Searcher:
         return results
 
     def _decide(self, title: dict, target: Target, ep_row: dict | None, cur_tier: int | None,
-                purpose: str, reuse: bool) -> dict:
+                purpose: str, reuse: bool, current: dict | None = None) -> dict:
         results = self._results(title, target, reuse)
         cands = [choose.screen(r, target) for r in results]
         blocked = {b.lower() for b in self.store.blocked(title["id"])}
@@ -181,11 +200,19 @@ class Searcher:
             out.update(outcome="no-results", candidates=[c.to_dict() for c in ranked[:TOP]], pick=None, queue=[])
             return out
         whole = list(viable)  # before the upgrade filter: a release no better alone may still be a base or a donor
+        group = (self._season_group(title["id"], target.season, ep_row["id"])
+                 if target.kind == "episode" and ep_row else None)
         if cur_tier is not None:
             # An upgrade must be expected better than the file we have (lower tier is better).
+            cur_group = (parse(current.get("scene_name") or "").group or "").lower() if current else ""
             for c in viable:
-                if c.estimate.likely_tier >= cur_tier:
+                same = group and not c.release.pack and (c.release.group or "").lower() == group
+                # an episode the season's release can bring in line: as good is enough, the season becomes one release
+                follows = same and cur_group != group and c.estimate.likely_tier == cur_tier
+                if c.estimate.likely_tier >= cur_tier and not follows:
                     c.rejected = f"not better than {tiers.label(cur_tier)}"
+                elif group and not c.release.pack and not same:
+                    c.notes.append(f"moves season {target.season} from {group} to {(c.release.group or '?').lower()}")
             viable = [c for c in viable if not c.rejected]
             out["counts"].update(viable=len(viable), rejected=_count_rejected(ranked))
             ranked = viable + [c for c in ranked if c.rejected]
@@ -200,11 +227,19 @@ class Searcher:
         if target.kind == "episode" and purpose == "missing":
             pack_ids = self._missing_ids(title["id"], target.season, ep_row["id"] if ep_row else None)
         pick = _prefer_pack(viable, pack_ids)
+        if group and not pick.release.pack and (pick.release.group or "").lower() != group:
+            # the season's own release when it is as good
+            same = [c for c in viable if not c.release.pack and (c.release.group or "").lower() == group
+                    and round(c.estimate.ranking_tier, 1) <= round(pick.estimate.ranking_tier, 1)]
+            pick = same[0] if same else pick
         order = [pick] + [c for c in viable if c is not pick]
+        season_ids = (self._season_ids(title["id"], target.season)
+                      if target.kind == "episode" and purpose == "upgrade" and any(c.release.pack for c in order[:QUEUE])
+                      else [])
         queue = []
         for c in order[:QUEUE]:
             queue.append({"key": c.key, "raw": c.raw, "estimate": c.estimate.to_dict(), "files": c.files,
-                          "episodeIds": _covered(c, target, ep_row, pack_ids, purpose)})
+                          "episodeIds": _covered(c, target, ep_row, pack_ids, purpose, season_ids)})
         e = pick.estimate
         why = (f"best expected tier {tiers.label(e.likely_tier)} (expected {e.expected_tier:.1f}, all served "
                f"{e.p_all:.0%}, from {e.source})")
@@ -322,6 +357,11 @@ class Searcher:
         return None
 
 
+def season_key(title_id: int, season: int) -> str:
+    """kv key of a season's target release group (a season stays one release)."""
+    return f"season:{title_id}:{season}"
+
+
 def _count_rejected(ranked: list[Candidate]) -> dict[str, int]:
     out: dict[str, int] = {}
     for c in ranked:
@@ -351,11 +391,14 @@ def _prefer_pack(viable: list[Candidate], missing_ids: list[int]) -> Candidate:
     return singles[0] if round(singles[0].estimate.expected_tier, 1) <= round(best.estimate.expected_tier, 1) else best
 
 
-def _covered(c: Candidate, target: Target, ep_row: dict | None, pack_ids: list[int], purpose: str) -> list[int]:
+def _covered(c: Candidate, target: Target, ep_row: dict | None, pack_ids: list[int], purpose: str,
+             season_ids: list[int] = ()) -> list[int]:
     if target.kind == "movie":
         return []
     if c.release.pack and purpose == "missing":
         return list(pack_ids)  # the pack fills every missing episode of the season
+    if c.release.pack and purpose == "upgrade" and season_ids:
+        return list(season_ids)  # the pack replaces the whole season, imported whole or not at all (importer.py)
     return [ep_row["id"]] if ep_row else []
 
 

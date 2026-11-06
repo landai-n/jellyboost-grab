@@ -10,6 +10,7 @@ import threading
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
+from .release import parse
 from .search import aired, parse_time, utcnow
 from .store import MOVIE
 
@@ -145,8 +146,13 @@ class Scheduler:
                     out.append(Item(t["id"], MOVIE, MOVIE, None, "missing"))
             elif t["ftier"] is not None and t["ftier"] > 1:
                 out.append(Item(t["id"], MOVIE, MOVIE, None, "upgrade"))
+        targets = {}
+        for r in self.store.q("SELECT key, value FROM kv WHERE key LIKE 'season:%'"):
+            _, tid, season = r["key"].split(":")
+            targets[(int(tid), int(season))] = r["value"]
         for e in self.store.q(
                 "SELECT e.id, e.title_id, e.season, e.episode, e.wanted, e.air_date, COUNT(f.id) nfiles, MIN(f.tier) ftier,"
+                " MAX(f.scene_name) fscene,"
                 " EXISTS (SELECT 1 FROM files a WHERE a.episode_id=e.id AND a.state='archived') archived"
                 " FROM episodes e JOIN titles t ON t.id=e.title_id"
                 " LEFT JOIN files f ON f.episode_id=e.id AND f.state='current'"
@@ -157,6 +163,10 @@ class Scheduler:
                 if e["wanted"] and aired(e["air_date"], now):
                     out.append(Item(e["title_id"], e["season"], e["episode"], e["id"], "missing"))
             elif e["ftier"] is not None and e["ftier"] > 1:
+                out.append(Item(e["title_id"], e["season"], e["episode"], e["id"], "upgrade"))
+            elif (target := targets.get((e["title_id"], e["season"]))) and \
+                    (parse(e["fscene"] or "").group or "").lower() != target:
+                # its season moved to another release (importer.py): this episode follows, even at T1
                 out.append(Item(e["title_id"], e["season"], e["episode"], e["id"], "upgrade"))
         return out
 

@@ -27,6 +27,10 @@ Nothing may import or call Sonarr, Radarr or arr-releases: this repository is se
 - **Required tier and "better".** A file serves the household when `tiers.covers()` returns both household languages. The goal is tier 1 (`tiers.measure`).
   - A **missing** item accepts any measured file with a video of the right length.
   - An **upgrade** accepts a file only when its measured tier is lower than the current one and `tiers.lost(current, new)` is empty, except when the current file is below the floor (`tier >= tiers.FLOOR`): then losing a language is allowed (rule confirmed by the user).
+- **A season stays one release** (the group of its files):
+  - A missing episode takes the season's group when its release is as good as the best.
+  - An upgrade from another, better group moves the season: that group becomes its target (`kv season:<title>:<season>`), and the other episodes are searched again at once. They take the target's release when it is better, or as good and losing nothing, so the season ends up one release; one the target can't match stays as it is.
+  - An upgrade by a season pack covers the whole season and is imported whole or not at all: no episode may get worse, and the equal ones come along.
 - **The current file is never removed without a measured better one.** The replaced file moves to `conf.undo_dir` for `undo_days`, as `files.state='replaced'` with `undo_path`.
 - **Library layout** (what Jellyfin expects, unchanged): `movies/<Name> (<year>)/<release name>.<ext>` and `series/<Name>/Season <N>/<release name>.<ext>`. When the title already has a folder (`titles.folder`), use it. File names keep the release name; sidecar subtitles keep their language suffix (`<release name>.en.srt`).
 - **Events:** every state change calls `store.event(kind, title_id, episode_id, download_id, **data)`.

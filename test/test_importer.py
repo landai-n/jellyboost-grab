@@ -199,6 +199,50 @@ class Run(Base):
         self.assertEqual(self.store.blocked(self.series["id"]), set())
         self.assertEqual(len(self.store.get("downloads", did)["measured"]), 2)
 
+    def season(self, streams1, streams2, group="OLD"):
+        d = os.path.join(self.lib, "series", "Show", "Season 1")
+        for n, st in ((1, streams1), (2, streams2)):
+            self.add_current(self.series, self.eps[n], os.path.join(d, f"Show.S01E0{n}.1080p.WEB-{group}.mkv"), st)
+        return d
+
+    def upgrade(self, episode_ids, files, release, grp="GRP"):
+        did = self.download(self.series, episode_ids, files, release=release)
+        self.store.update("downloads", did, {"purpose": "upgrade", "grp": grp})
+        return did
+
+    def test_season_pack_upgrade_is_all_or_nothing(self):
+        # E01 would get better, E02 worse: importing only E01 would split the season, so nothing is imported
+        self.season(PLAIN, FULL)
+        rel = "Show.S01.1080p.WEB-GRP"
+        did = self.upgrade([self.eps[1], self.eps[2]], [("Show.S01E01.1080p.WEB-GRP.mkv", "video"),
+                                                        ("Show.S01E02.1080p.WEB-GRP.mkv", "video")], rel)
+        self.measures["Show.S01E02.1080p.WEB-GRP.mkv"] = {"streams": PLAIN}
+        r = self.imp.run(did)
+        self.assertEqual(r["state"], "rejected")
+        self.assertIn("would not stay one release: S01E02", r["reason"])
+        self.assertIn("OLD", self.store.current_file(self.series["id"], self.eps[1])["path"])
+
+    def test_season_pack_upgrade_brings_the_equal_episodes_along(self):
+        self.season(PLAIN, FULL)
+        did = self.upgrade([self.eps[1], self.eps[2]], [("Show.S01E01.1080p.WEB-GRP.mkv", "video"),
+                                                        ("Show.S01E02.1080p.WEB-GRP.mkv", "video")], "Show.S01.1080p.WEB-GRP")
+        self.assertEqual(self.imp.run(did), {"state": "imported", "imported": 2, "rejected": 0})
+        for n in (1, 2):
+            self.assertIn("GRP", self.store.current_file(self.series["id"], self.eps[n])["path"])
+
+    def test_an_upgrade_from_another_group_moves_the_season_and_the_rest_follows(self):
+        self.season(PLAIN, FULL)
+        self.store.x("INSERT INTO schedule (title_id, season, episode, next_at, attempts) VALUES (?, 1, 2, '2099-01-01', 0)",
+                     (self.series["id"],))
+        did = self.upgrade([self.eps[1]], [("Show.S01E01.1080p.WEB-GRP.mkv", "video")], "Show.S01E01.1080p.WEB-GRP")
+        self.assertEqual(self.imp.run(did)["state"], "imported")
+        self.assertEqual(self.store.kv_get(f"season:{self.series['id']}:1"), "grp")
+        self.assertLess(self.store.one("SELECT next_at FROM schedule WHERE episode=2")["next_at"], "2099")
+        # E02 is T1 already: GRP's E02 at the same tier is imported, for the season to be one release
+        did = self.upgrade([self.eps[2]], [("Show.S01E02.1080p.WEB-GRP.mkv", "video")], "Show.S01E02.1080p.WEB-GRP")
+        self.assertEqual(self.imp.run(did)["state"], "imported")
+        self.assertIn("GRP", self.store.current_file(self.series["id"], self.eps[2])["path"])
+
     def test_series_folder_and_existing_season_dir(self):
         folder = os.path.join(self.lib, "series", "Show (Old)")
         os.makedirs(os.path.join(folder, "Season 01"))
