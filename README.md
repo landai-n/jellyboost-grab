@@ -73,8 +73,8 @@ Combining is carried out only once align's checks pass on our own films (DESIGN.
 | Dubs | 108 | 0 | 36/36 (cut scene, wrong title) | 55/72 (76 %): delay 14/18, advance 14/18, MULTi delay 13/18, PAL 14/18 | 10 ms, 25 ms (tolerance 40) |
 | Subtitles | 110 | 0 | 44/44 | 2/66 (3 %): even the right subtitle, unchanged, passes 1/11 | 49 ms |
 
-- **Dubs pass:** they can be combined (merged and checked in the merged file).
-- **Subtitles don't, yet:** the checks reject good subtitles. On real soundtracks, a subtitle's share on detected speech barely beats the same subtitle shifted (0.49 against 0.47), below `speech_contrast` 0.12; pairing with the other language's subtitle finds 52 to 89 % of the lines (needed 70 %) because the two translations split lines differently. "Lines starting on speech" separates best (right subtitle 0.48–0.62 against 0.27–0.37 shifted; a wrong one about equal to its shifted copies), except where alass forced a wrong subtitle into place. Tuning needs more sources than these 11 before it can be trusted; until then subtitle donors stay in plans only.
+- **Dubs pass:** they can be combined (merged and checked in the merged file). Re-measured 2026-11-06 on 19 sources (114 cases, `align/measurements-2026-11-06-dubs.json`) with the merged-file check allowing isolated windows (at most 3 % of them, within 80 ms, median within 15 ms; a real misalignment moves them all): no false accept, unfixable 38/38 rejected, fixable 67/76 (88 %), error median 5 ms, p90 16 ms. No case used the allowance; the nearest, Shrek, has one window at 92 ms and stays rejected.
+- **Subtitles, retuned on 65 sources (2026-11-06):** pairing with the other language's subtitle and the speech overlap did not tell right from wrong (two translations split lines differently; an aligner maximises the overlap), so they are recorded only. The verdict is now: lines starting on speech onsets beat the same subtitle shifted by `onset_contrast` 0.15 and are within `onset_margin` 0.04 of the file's own subtitle, every quarter of the film covered, at most 4 pieces. On 65 sources (453 cases): no false accept (0/127 wrong subtitles, 0/65 subtitles 2 s off left unaligned); the right subtitle unchanged passes 25/65; alass results accepted 43/192 (delay 16, PAL 15, cut scene 12), every one within 166 ms of the truth (median 4 ms; tolerance 250). Reports: `align/measurements-2026-11-06-subs*.json`. Two thirds of alass's results are rejected, rightly: most are scrambled (tens of pieces, minutes off). Grab does not take subtitle donors yet.
 
 ## Release
 
@@ -121,7 +121,8 @@ Errors are `{"error": "..."}` with 400, 401, 404, 405, 409 (500 for a bug).
 | `GET /seeding`, `DELETE /seeding/{downloadId}` | | finished downloads still seeding, Deluge's queue; stop one now |
 | `GET /wanted` | | titles with something missing, an upgrade asked for, or a download running |
 | `POST /titles/{id}/stop` | `{season?, downloads?}` | stops wanting, following and searching; cancels its downloads |
-| `POST`/`DELETE /titles/{id}/upgrade` | `{season?, episode?}` | asks for (cancels) a better version of the files below tier 1 |
+| `POST`/`DELETE /titles/{id}/upgrade` | `{season?, episode?}` | asks for (cancels) a better version of the files below tier 1 (below the best that exists, without a French dub) |
+| `POST /titles/{id}/french-dub` | `{mark: "none" \| "exists" \| null}` | marks whether a French dub exists; null lets the searches decide. Answers the title |
 | `GET /reliability` | `kind=group\|indexer` | `{key: counts}` |
 | `GET /priors` | `group` | per group and class: `n` and feature rates |
 

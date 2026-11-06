@@ -26,6 +26,10 @@ class FakeScheduler:
                                        "wanted": 1, "source": "request", "requested_by": requested_by})
         return self.store.get("titles", tid)
 
+    def drop_reached(self, title_id):
+        self.started.append(("drop", title_id))
+        return 0
+
 
 class FakeSearcher:
     def __init__(self, store):
@@ -140,7 +144,7 @@ class Builders(Case):
         self.assertEqual(set(s), {"id", "kind", "tmdbId", "imdbId", "name", "year", "originalLanguage", "status",
                                   "releaseDate", "available", "wanted", "source", "hasFile", "tier", "tierLabel",
                                   "episodes", "searching", "downloading", "addedAt", "requestedBy",
-                                  "upgradeRequested"})
+                                  "upgradeRequested", "effectiveTier", "frenchDub"})
 
     def test_series_summary_available_needs_aired_episode(self):
         t = {"id": 1, "kind": "series", "tmdb_id": 5, "name": "S", "wanted": 0, "source": "library"}
@@ -271,6 +275,17 @@ class Calls(Case):
         self.assertEqual([e["wanted"] for e in t["episodes"]], [True, False, True])
         self.assertEqual(self.call("PATCH", f"/titles/{tid}", {"episodes": {"99999": True}})[0], 404)
         self.assertEqual(self.call("PATCH", f"/titles/{tid}", {"bogus": 1})[0], 400)
+
+    def test_patch_french_dub(self):
+        m = self.store.upsert_title({"kind": "movie", "tmdb_id": 41, "name": "M", "original_language": "english",
+                                     "wanted": 1, "source": "library"})
+        self.assertEqual(self.ok("GET", f"/titles/{m}")["frenchDub"], {"value": "unknown", "mark": None, "seen": None})
+        t = self.ok("POST", f"/titles/{m}/french-dub", {"mark": "none"})
+        self.assertEqual(t["frenchDub"]["value"], "none")
+        self.assertIn(("drop", m), self.sched.started)
+        self.assertEqual(self.ok("POST", f"/titles/{m}/french-dub", {"mark": None})["frenchDub"]["mark"], None)
+        self.assertEqual(self.call("POST", f"/titles/{m}/french-dub", {"mark": "maybe"})[0], 400)
+        self.assertEqual(self.call("PATCH", f"/titles/{m}", {"frenchDub": "none"})[0], 400)
 
     def test_patch_movie(self):
         m = self.movie(wanted=0)

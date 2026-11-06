@@ -316,6 +316,20 @@ def dub_evidence(releases: list[dict], original_language: str | None = None) -> 
     return out
 
 
+def french_dub(title: dict) -> str:
+    """Whether a French dub exists for a title (grab): what an administrator marked (titles.french_dub: 'none' or
+    'exists') wins over what the searches saw (titles.french_dub_seen: 'yes' or 'none')."""
+    mark = title.get("french_dub")
+    if mark in ("none", "exists"):
+        return DUB_NONE if mark == "none" else DUB_YES
+    return title.get("french_dub_seen") or DUB_UNKNOWN
+
+
+def effective_of(tier: int | None, title: dict) -> int | None:
+    """The tier relative to what exists for this title (see effective)."""
+    return effective(tier, ladder_of(title.get("original_language")), french_dub(title))
+
+
 def effective(tier: int | None, ladder: str, dub: str | None) -> int | None:
     """Tier relative to what exists: without any French dub, the two French-audio
     tiers are out of reach, so T3/T4/T5 count as T1/T2/T3 (standard ladder)."""

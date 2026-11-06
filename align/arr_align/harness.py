@@ -130,10 +130,13 @@ def _run_dub(src, path, name, fixable, expect, olang, a, T, work) -> dict:
             m = dub.dub_merge(src, path, outp, T, olang, a.dub_lang, v["offset"], v["ratio"], v["stretch"],
                               v.get("sampleRate", 48000))
             row.update(merged=m["ok"], merged_worst_ms=round(m["check"]["worst"] * 1000, 1),
-                       merged_reason=m.get("reason"))
+                       merged_reason=m.get("reason"), merged_median_ms=None if m["check"].get("median") is None
+                       else round(m["check"]["median"] * 1000, 1), merged_offsets=m["check"].get("offsets"),
+                       merged_outliers=m["check"].get("outliers", 0))
             row["accepted"] = m["ok"]
             if m["ok"]:
-                row["error_ms"] = max(row.get("error_ms", 0), row["merged_worst_ms"])
+                # the dub's error: the offset found, and the merged file's median (isolated windows are allowed)
+                row["error_ms"] = max(row.get("error_ms", 0), abs(row["merged_median_ms"] or 0))
                 os.remove(outp)
     row["seconds"] = round(time.time() - t0, 1)
     return row

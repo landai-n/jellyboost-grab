@@ -15,13 +15,15 @@ from . import choose, combine, meta
 from . import estimate as est
 from . import prowlarr as prowlarr_mod
 from .choose import Candidate, Target
-from .release import norm, parse
+from .release import MULTI, VF, norm, parse
 
 log = logging.getLogger("jellyboost-grab.search")
 
 AIR_DELAY = timedelta(hours=6)   # a new episode is searched this long after its air date
 QUEUE = 10                       # candidates kept for the fallbacks of a search
 TOP = 20                         # candidates stored with the search
+DUB_EVIDENCE = 5                 # releases of a title, none MULTi or VF: no French dub exists (until one shows up)
+NOT_THE_TITLE = ("not a video (fake)", "another title", "a series")  # results that say nothing about the title
 UNSURE = (0.2, 0.8)              # p_all range in which a probe is worth its download
 
 
@@ -164,6 +166,7 @@ class Searcher:
                 purpose: str, reuse: bool, current: dict | None = None) -> dict:
         results = self._results(title, target, reuse)
         cands = [choose.screen(r, target) for r in results]
+        self._note_dub(title, cands, current)
         blocked = {b.lower() for b in self.store.blocked(title["id"])}
         measured = self.store.measured_rejects(title["id"])
         spare: list[Candidate] = []  # blocklisted as no better, but measured: donors whose audio is known
@@ -277,6 +280,21 @@ class Searcher:
             log.info("plan for %s: %s + %s, %s (recorded only)", title.get("name"), pick.raw.get("title"),
                      " + ".join(d["title"] or "?" for d in p["donors"]), p["likelyLabel"])
         return out
+
+    def _note_dub(self, title: dict, cands: list[Candidate], current: dict | None) -> None:
+        """Whether a French dub exists, from what this search found (tiers.french_dub): a release of the title tagged
+        MULTi or VF, or French audio in the file we have, says yes; DUB_EVIDENCE releases of the title without any
+        says none, until one shows up. A title in French has nothing to dub."""
+        if tiers.ladder_of(title.get("original_language")) != "standard":
+            return
+        matched = [c for c in cands if c.rejected not in NOT_THE_TITLE]
+        has = "french" in ((current or {}).get("streams") or {}).get("audio", []) or \
+            any(c.release.lang_class in (MULTI, VF) for c in matched)
+        seen = tiers.DUB_YES if has else tiers.DUB_NONE if len(matched) >= DUB_EVIDENCE else None
+        if seen and seen != title.get("french_dub_seen"):
+            self.store.update("titles", title["id"], {"french_dub_seen": seen})
+            title["french_dub_seen"] = seen
+            self.store.event("french-dub", title["id"], seen=seen, releases=len(matched))
 
     def _dub_plan(self, out: dict, current: dict | None, whole: list[Candidate], target: Target, season_search: bool) -> None:
         """A dub for the file we have (carried out when Conf.combine_dubs): when no release is better alone, or when

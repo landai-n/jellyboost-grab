@@ -524,5 +524,52 @@ class Request(Base):
         self.assertEqual([e["wanted"] for e in eps], [1, 1, 1])
 
 
+class FrenchDub(Base):
+    """Without a French dub, T3/T4/T5 count as T1/T2/T3: a T3 file is the best that exists."""
+    def plain(self, n):
+        return [result(f"Movie.2000.1080p.BluRay.x264-G{i}", hash_=f"h{i}") for i in range(n)]
+
+    def test_searches_see_whether_a_dub_exists(self):
+        self.build(self.plain(5))
+        tid = self.movie()
+        self.searcher.decide(tid)
+        self.assertEqual(self.store.get("titles", tid)["french_dub_seen"], "none")
+        self.prowlarr.results = self.plain(5) + [result("Movie.2000.MULTi.1080p.BluRay.x264-FR", hash_="fr")]
+        self.searcher.decide(tid)
+        self.assertEqual(self.store.get("titles", tid)["french_dub_seen"], "yes")
+
+    def test_too_few_releases_say_nothing(self):
+        self.build(self.plain(4) + [result("Other.Film.2000.1080p.BluRay.x264-X")])
+        tid = self.movie()
+        self.searcher.decide(tid)
+        self.assertIsNone(self.store.get("titles", tid)["french_dub_seen"])
+
+    def test_no_dub_makes_t3_the_best(self):
+        self.build()
+        tid = self.movie()
+        self.add_file(tid, None, 3)
+        self.store.update("titles", tid, {"french_dub_seen": "none"})
+        self.assertEqual(self.sched.ask_upgrade(tid), 0)
+        self.store.update("titles", tid, {"french_dub": "exists"})  # the administrator knows better
+        self.assertEqual(self.sched.ask_upgrade(tid), 1)
+
+    def test_the_mark_drops_upgrades_it_makes_pointless(self):
+        self.build()
+        tid = self.movie()
+        self.add_file(tid, None, 3)
+        self.sched.ask_upgrade(tid)
+        self.store.update("titles", tid, {"french_dub": "none"})
+        self.assertEqual(self.sched.drop_reached(tid), 1)
+        self.assertEqual(self.sched._eligible(), [])
+
+    def test_t4_without_dub_can_still_gain_french_subtitles(self):
+        self.build()
+        tid = self.movie()
+        self.add_file(tid, None, 4)
+        self.store.update("titles", tid, {"french_dub": "none"})
+        self.assertEqual(self.sched.ask_upgrade(tid), 1)
+        self.assertEqual(self.sched.drop_reached(tid), 0)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -107,6 +107,7 @@ def main(argv: list[str] | None = None) -> int:
 def _drop_curves(x) -> None:
     """The per-window curve is long; keep only its usable offsets unless --curve."""
     if isinstance(x, dict):
+        x.pop("offsets", None)
         c = x.get("curve")
         if isinstance(c, dict) and "windows" in c:
             x["curve"] = {"duration": c.get("duration"), "centre": c.get("centre"),

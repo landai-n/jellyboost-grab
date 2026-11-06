@@ -1,7 +1,9 @@
 """Subtitles: line a candidate up (alass against an existing subtitle, else ffsubsync against
 the audio), then check the result with measures that do not depend on the tool that lined
-it up: pairing with the existing subtitle, speech overlap calibrated on the file's own
-subtitle, coverage of every quarter, and the same checks on each piece alass split it into.
+it up: line starts on speech onsets (against the same subtitle shifted, and the file's own
+subtitle), coverage of every quarter, and the same check on each piece alass split it into.
+Pairing with the existing subtitle and the speech overlap are recorded only: measured on 65
+films (ALIGN-MEASURE), neither told a right subtitle from a wrong one.
 """
 from __future__ import annotations
 
@@ -212,7 +214,7 @@ def speech_check(lines: list[dict], speech: np.ndarray | None, own: list[dict] |
     if own:
         out["onsetsOwn"] = round(onset_share(own, on, T), 3)
         st_ok = st_ok and st >= out["onsetsOwn"] - T["onset_margin"]
-    out["ok"] = got >= need and got - base >= T["speech_contrast"] and st_ok
+    out["ok"] = st_ok  # the overlap is recorded only: an aligner maximises it
     return out
 
 
@@ -254,11 +256,6 @@ def check(lines: list[dict], duration: float, T: dict, ref: list[dict] | None, o
         for p in ps:
             sub = [lines[k] for k in p]
             pc: dict = {"lines": len(sub), "ok": len(sub) >= T["min_piece_lines"]}
-            if ref and pc["ok"]:
-                lo, hi = sub[0]["start"] - T["pair_window_s"], sub[-1]["end"] + T["pair_window_s"]
-                rsub = [r for r in ref if lo <= r["start"] <= hi]
-                pc["pairing"] = pairing(sub, rsub, T)
-                pc["ok"] = pc["ok"] and pc["pairing"]["ok"]
             if pc["ok"]:
                 pc["speech"] = speech_check(sub, speech, None if own is None else
                                             [r for r in own if sub[0]["start"] - 1 <= r["start"] <= sub[-1]["end"] + 1] or own, T)
@@ -267,13 +264,9 @@ def check(lines: list[dict], duration: float, T: dict, ref: list[dict] | None, o
     reasons = []
     if not res["coverage"]["ok"]:
         reasons.append(f"does not cover the whole film (lines per quarter {res['coverage']['quarters']})")
-    if ref and not res["pairing"]["ok"]:
-        reasons.append(f"pairs with {res['pairing']['fraction']:.0%} of the existing subtitle's lines, "
-                       f"median gap {res['pairing']['medianGap']} s")
     if not res["speech"]["ok"]:
         sp = res["speech"]
-        reasons.append(f"speech overlap {sp.get('overlap')} (need {sp.get('need')}, shifted {sp.get('shifted')}), "
-                       f"lines starting on speech {sp.get('onsets')} (shifted {sp.get('onsetsShifted')}"
+        reasons.append(sp.get("reason") or f"lines starting on speech {sp.get('onsets')} (shifted {sp.get('onsetsShifted')}"
                        + (f", own subtitle {sp['onsetsOwn']})" if "onsetsOwn" in sp else ")"))
     if len(ps) > T["max_pieces"]:
         reasons.append(f"split into {len(ps)} pieces (max {T['max_pieces']})")

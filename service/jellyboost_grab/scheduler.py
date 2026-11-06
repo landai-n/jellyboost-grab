@@ -12,6 +12,7 @@ import threading
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
+from . import tiers
 from .dubbing import item_keys
 from .release import parse
 from .search import aired, parse_time, utcnow
@@ -180,7 +181,8 @@ class Scheduler:
         asked = {(r["title_id"], r["season"], r["episode"])
                  for r in self.store.q("SELECT title_id, season, episode FROM schedule WHERE upgrade_at IS NOT NULL")}
         for t in self.store.q(
-                "SELECT t.id, t.wanted, t.release_date, f.id fid, f.tier ftier,"
+                "SELECT t.id, t.wanted, t.release_date, t.original_language, t.french_dub, t.french_dub_seen,"
+                " f.id fid, f.tier ftier,"
                 " EXISTS (SELECT 1 FROM files a WHERE a.title_id=t.id AND a.episode_id IS NULL AND a.state='archived') archived"
                 " FROM titles t LEFT JOIN files f ON f.title_id=t.id AND f.episode_id IS NULL AND f.state='current'"
                 " WHERE t.kind='movie'"):
@@ -190,7 +192,7 @@ class Scheduler:
                 rel = parse_time(t["release_date"])
                 if t["wanted"] and (rel is None or rel <= now):
                     out.append(Item(t["id"], MOVIE, MOVIE, None, "missing"))
-            elif t["ftier"] is not None and t["ftier"] > 1 and (auto or (t["id"], MOVIE, MOVIE) in asked):
+            elif (tiers.effective_of(t["ftier"], t) or 0) > 1 and (auto or (t["id"], MOVIE, MOVIE) in asked):
                 out.append(Item(t["id"], MOVIE, MOVIE, None, "upgrade"))
         targets = {}
         for r in self.store.q("SELECT key, value FROM kv WHERE key LIKE 'season:%'"):
@@ -198,6 +200,7 @@ class Scheduler:
             targets[(int(tid), int(season))] = r["value"]
         for e in self.store.q(
                 "SELECT e.id, e.title_id, e.season, e.episode, e.wanted, e.air_date, COUNT(f.id) nfiles, MIN(f.tier) ftier,"
+                " t.original_language, t.french_dub, t.french_dub_seen,"
                 " MAX(f.scene_name) fscene,"
                 " EXISTS (SELECT 1 FROM files a WHERE a.episode_id=e.id AND a.state='archived') archived"
                 " FROM episodes e JOIN titles t ON t.id=e.title_id"
@@ -210,7 +213,7 @@ class Scheduler:
                     out.append(Item(e["title_id"], e["season"], e["episode"], e["id"], "missing"))
             elif not (auto or (e["title_id"], e["season"], e["episode"]) in asked):
                 continue
-            elif e["ftier"] is not None and e["ftier"] > 1:
+            elif (tiers.effective_of(e["ftier"], e) or 0) > 1:  # below the best that exists for it
                 out.append(Item(e["title_id"], e["season"], e["episode"], e["id"], "upgrade"))
             elif (target := targets.get((e["title_id"], e["season"]))) and \
                     (parse(e["fscene"] or "").group or "").lower() != target:
@@ -337,14 +340,15 @@ class Scheduler:
     # ---- asked from the dashboard
     def ask_upgrade(self, title_id: int, season: int | None = None, episode: int | None = None,
                     by: str | None = None) -> int:
-        """Search a better version of the title's files below tier 1 (of one season or episode), now; and of a season
+        """Search a better version of the title's files below tier 1, or below the best that exists without a French dub
+        (tiers.effective_of), of one season or episode, now; and of a season
         episode behind its season's target release. Returns the number of items."""
         t = self.store.get("titles", title_id)
         if not t:
             raise LookupError(f"no title {title_id}")
         if t["kind"] == "movie":
             f = self.store.current_file(title_id, None)
-            keys = [(title_id, MOVIE, MOVIE)] if f and (f.get("tier") or 0) > 1 else []
+            keys = [(title_id, MOVIE, MOVIE)] if f and (tiers.effective_of(f.get("tier"), t) or 0) > 1 else []
         else:
             targets = {int(r["key"].split(":")[2]): r["value"] for r in
                        self.store.q("SELECT key, value FROM kv WHERE key LIKE ?", (f"season:{title_id}:%",))}
@@ -355,7 +359,7 @@ class Scheduler:
                 if (season is not None and e["season"] != season) or (episode is not None and e["episode"] != episode):
                     continue
                 target = targets.get(e["season"])
-                if (e["tier"] or 0) > 1 or (target and (parse(e["scene_name"] or "").group or "").lower() != target):
+                if (tiers.effective_of(e["tier"], t) or 0) > 1 or (target and (parse(e["scene_name"] or "").group or "").lower() != target):
                     keys.append((title_id, e["season"], e["episode"]))
         now = self._iso(self._now())
         for tid, sea, ep in keys:
@@ -367,6 +371,20 @@ class Scheduler:
             self.store.event("upgrade-requested", title_id, season=season, episode=episode, items=len(keys),
                              requestedBy=by)
         return len(keys)
+
+    def drop_reached(self, title_id: int) -> int:
+        """Drops the upgrades asked for items already at the best that exists (after a French dub mark)."""
+        t = self.store.get("titles", title_id) or {}
+        n = 0
+        for r in self.store.q(
+                "SELECT s.season, s.episode, f.tier FROM schedule s LEFT JOIN episodes e ON e.title_id=s.title_id"
+                " AND e.season=s.season AND e.episode=s.episode JOIN files f ON f.title_id=s.title_id AND f.state='current'"
+                " AND (f.episode_id=e.id OR (e.id IS NULL AND f.episode_id IS NULL))"
+                " WHERE s.title_id=? AND s.upgrade_at IS NOT NULL", (title_id,)):
+            if (r["tier"] or 0) > 1 and (tiers.effective_of(r["tier"], t) or 0) <= 1:  # T1 ones follow a season move
+                n += self.store.x("UPDATE schedule SET upgrade_at=NULL WHERE title_id=? AND season=? AND episode=?",
+                                  (title_id, r["season"], r["episode"]))
+        return n
 
     def cancel_upgrade(self, title_id: int, season: int | None = None) -> int:
         sql, args = "UPDATE schedule SET upgrade_at=NULL WHERE title_id=? AND upgrade_at IS NOT NULL", (title_id,)

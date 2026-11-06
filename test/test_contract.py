@@ -297,6 +297,11 @@ def s_title_stop(w):
 
 
 @scenario
+def s_title_french_dub(w):
+    return "POST", f"/titles/{w.movie_id}/french-dub", {"mark": "none"}, True
+
+
+@scenario
 def s_title_upgrade(w):
     return "POST", f"/titles/{w.movie_id}/upgrade", {}, True
 

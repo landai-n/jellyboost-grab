@@ -125,6 +125,11 @@ class Store:
             cols = {r[1] for r in self.c.execute("PRAGMA table_info(titles)")}
             if "runtime" not in cols:
                 self.c.execute("ALTER TABLE titles ADD COLUMN runtime INTEGER")
+            for col in ("french_dub", "french_dub_seen"):
+                # whether a French dub exists: marked by an administrator ('none' | 'exists'), seen by the searches
+                # ('yes' | 'none'); null: not known (tiers.french_dub)
+                if col not in cols:
+                    self.c.execute(f"ALTER TABLE titles ADD COLUMN {col} TEXT")
             if "upgrade_at" not in {r[1] for r in self.c.execute("PRAGMA table_info(schedule)")}:
                 # when a better version was asked for (null: none asked; upgrades are searched only when asked)
                 self.c.execute("ALTER TABLE schedule ADD COLUMN upgrade_at TEXT")

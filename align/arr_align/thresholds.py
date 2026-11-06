@@ -30,20 +30,22 @@ DEFAULTS: dict = {
     "known_ratios": [25 / 23.976, 24 / 23.976, 25 / 24],   # and their inverses
     "ratio_tolerance": 0.0005,    # a slope matches a known ratio within this
     "step_min_windows": 3,        # steps: at least two flat runs this long
-    "merged_tolerance_s": 0.040,  # merged file: 0 +- 40 ms in every usable window
+    "merged_tolerance_s": 0.040,  # merged file: 0 +- 40 ms in every usable window, except isolated ones:
+    "merged_outlier_s": 0.080,    # ... a window may be off by up to 80 ms
+    "merged_outlier_share": 0.03,  # ... when such windows are at most 3 % of the usable ones
+    "merged_median_s": 0.015,     # ... and the median window is within 15 ms
     "length_tolerance_s": 2.0,    # the dub must end within this of the video's end
     "dub_codec": "ac3",           # re-encode a stretched dub (stream copy otherwise)
     "dub_bitrate": "640k",
     # ---- subtitles
     "pair_window_s": 1.0,         # two lines pair when their starts are this close
-    "pair_fraction": 0.70,        # at least 70% of lines pair with the existing subtitle
+    "pair_fraction": 0.70,        # recorded only: at least 70% of lines pair with the existing subtitle
     "pair_median_s": 0.250,       # ... with a median start gap under 250 ms
-    "speech_margin": 0.10,        # speech overlap >= the file's own subtitle's, minus this
-    "speech_min": 0.35,           # without an own subtitle: at least this share on speech
-    "speech_contrast": 0.12,      # ... and this much better than the same subtitle shifted
+    "speech_margin": 0.10,        # recorded only: speech overlap >= the file's own subtitle's, minus this
+    "speech_min": 0.35,           # ... without an own subtitle: at least this share on speech
     "onset_window_s": 0.35,       # a line starts on speech: a speech onset within this of its start
     "onset_gap_s": 0.3,           # an onset: speech after at least this much non-speech
-    "onset_margin": 0.15,         # share of lines starting on speech >= the own subtitle's, minus this
+    "onset_margin": 0.04,         # share of lines starting on speech >= the own subtitle's, minus this
     "onset_contrast": 0.15,       # ... and this much more than the same subtitle shifted
     "control_shifts_s": [-23.0, -11.0, 7.0, 17.0, 29.0],
     "quarter_min_lines": 1,       # lines starting in every quarter of the film

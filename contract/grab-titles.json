@@ -20,7 +20,7 @@
         "available": true,
         "wanted": true,
         "source": "library",
-        "addedAt": "2026-11-06T14:08:13+00:00",
+        "addedAt": "2026-11-06T19:44:48+00:00",
         "requestedBy": null,
         "hasFile": true,
         "tier": 3,
@@ -33,7 +33,13 @@
         },
         "searching": false,
         "downloading": false,
-        "upgradeRequested": 0
+        "upgradeRequested": 0,
+        "effectiveTier": 3,
+        "frenchDub": {
+          "value": "unknown",
+          "mark": null,
+          "seen": null
+        }
       },
       {
         "id": 2,
@@ -48,7 +54,7 @@
         "available": true,
         "wanted": true,
         "source": "library",
-        "addedAt": "2026-11-06T14:08:13+00:00",
+        "addedAt": "2026-11-06T19:44:48+00:00",
         "requestedBy": null,
         "hasFile": true,
         "tier": 2,
@@ -61,7 +67,13 @@
         },
         "searching": false,
         "downloading": true,
-        "upgradeRequested": 0
+        "upgradeRequested": 0,
+        "effectiveTier": 2,
+        "frenchDub": {
+          "value": "yes",
+          "mark": null,
+          "seen": "yes"
+        }
       }
     ]
   }

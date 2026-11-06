@@ -1,0 +1,45 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/titles/1/french-dub",
+    "body": {
+      "mark": "none"
+    },
+    "auth": "bearer"
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "id": 1,
+      "kind": "movie",
+      "tmdbId": 100,
+      "imdbId": "tt0000100",
+      "name": "Alpha",
+      "year": 2020,
+      "originalLanguage": "english",
+      "status": "Released",
+      "releaseDate": "2020-01-01",
+      "available": true,
+      "wanted": true,
+      "source": "library",
+      "addedAt": "2026-11-06T19:44:48+00:00",
+      "requestedBy": null,
+      "hasFile": true,
+      "tier": 3,
+      "tierLabel": "T3",
+      "episodes": [],
+      "searching": false,
+      "downloading": false,
+      "upgradeRequested": 0,
+      "effectiveTier": 1,
+      "frenchDub": {
+        "value": "none",
+        "mark": "none",
+        "seen": null
+      },
+      "seasons": [],
+      "downloads": [],
+      "schedule": []
+    }
+  }
+}

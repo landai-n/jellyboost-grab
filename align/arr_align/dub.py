@@ -297,9 +297,16 @@ def merged_check(path: str, T: dict, ref_n: int, dub_n: int) -> dict:
            "median": round(float(np.median([w["offset"] for w in usable])), 4) if usable else None}
     if shape["shape"] == "too-few":
         return {**out, "ok": False, "reason": f"too few usable windows in the merged file ({shape['usable']} of {shape['windows']})"}
-    if bad:
+    out["offsets"] = [round(w["offset"] * 1000, 1) for w in usable]  # ms, for the measurements
+    # a few isolated windows a little off (a noisy window, a scene with music only) when the rest is tight
+    isolated = (bool(bad) and all(abs(w["offset"]) <= T["merged_outlier_s"] for w in bad)
+                and len(bad) <= T["merged_outlier_share"] * len(usable)
+                and out["median"] is not None and abs(out["median"]) <= T["merged_median_s"])
+    if bad and not isolated:
         return {**out, "ok": False, "reason": f"{len(bad)} window(s) off by more than {T['merged_tolerance_s'] * 1000:.0f} ms "
                                               f"(worst {out['worst'] * 1000:.0f} ms at {bad[0]['t']:.0f} s)"}
+    if bad:
+        out["outliers"] = len(bad)
     if vdur and ddur < vdur - T["length_tolerance_s"]:
         return {**out, "ok": False, "reason": f"the dub ends at {ddur:.1f} s, the video at {vdur:.1f} s"}
     if not _quarters_ok([w["t"] for w in usable], c["duration"], T["quarter_min_windows"]):

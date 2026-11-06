@@ -70,7 +70,10 @@ def title_summary(t: dict, agg: dict, today: str) -> dict:
             "source": t["source"], "addedAt": t.get("added_at"), "requestedBy": t.get("requested_by"), "hasFile": bool(files.get("n")), "tier": tier,
             "tierLabel": tiers.label(tier) if files.get("n") else None, "episodes": counts,
             "searching": bool(agg.get("searching")), "downloading": bool(agg.get("downloads")),
-            "upgradeRequested": agg.get("upgrades") or 0}
+            "upgradeRequested": agg.get("upgrades") or 0,
+            # relative to what exists: without a French dub, T3/T4/T5 count as T1/T2/T3 (tiers.effective)
+            "effectiveTier": tiers.effective_of(tier, t) if files.get("n") else None,
+            "frenchDub": {"value": tiers.french_dub(t), "mark": t.get("french_dub"), "seen": t.get("french_dub_seen")}}
 
 
 def episodes_label(eps: list[dict]) -> str | None:
@@ -226,6 +229,7 @@ class Api:
             ("DELETE", r"/seeding/(\d+)", self.seeding_stop),
             ("GET", r"/wanted", self.wanted),
             ("POST", r"/titles/(\d+)/stop", self.title_stop),
+            ("POST", r"/titles/(\d+)/french-dub", self.title_french_dub),
             ("POST", r"/titles/(\d+)/upgrade", self.title_upgrade),
             ("DELETE", r"/titles/(\d+)/upgrade", self.title_upgrade_cancel),
             ("GET", r"/reliability", self.reliability),
@@ -564,10 +568,12 @@ class Api:
         for p in paths:
             f = self.store.one("SELECT * FROM files WHERE path=? AND state='current'", (self.conf.library_path(p),))
             row = {"path": p, "titleId": None, "episodeId": None, "fileId": None, "tier": None, "tierLabel": None,
-                   "streams": None, "covers": None}
+                   "streams": None, "covers": None, "effectiveTier": None, "frenchDub": None}
             if f:
+                t = self.store.get("titles", f["title_id"]) or {}
                 row.update(titleId=f["title_id"], episodeId=f["episode_id"], fileId=f["id"], tier=f["tier"],
-                           tierLabel=tiers.label(f["tier"]), streams=_dict(f["streams"]), covers=f["covers"])
+                           tierLabel=tiers.label(f["tier"]), streams=_dict(f["streams"]), covers=f["covers"],
+                           effectiveTier=tiers.effective_of(f["tier"], t), frenchDub=tiers.french_dub(t))
             out.append(row)
         return out
 
@@ -733,6 +739,18 @@ class Api:
         if not n:
             raise ApiError(409, "nothing below tier 1")
         return {"items": n}
+
+    def title_french_dub(self, title_id, q, b) -> dict:
+        """An administrator's mark, over what the searches saw (tiers.french_dub): {"mark": "none"} no French dub
+        exists, "exists", or null to let the searches decide. Answers the title."""
+        self._title_row(title_id)
+        mark = b.get("mark")
+        if mark not in ("none", "exists", None):
+            raise ApiError(400, "mark must be none, exists or null")
+        self.store.update("titles", title_id, {"french_dub": mark})
+        self.store.event("french-dub", title_id, mark=mark)
+        self.scheduler.drop_reached(title_id)  # upgrades asked for what does not exist
+        return self._title_json(title_id)
 
     def title_upgrade_cancel(self, title_id, q, b) -> dict:
         self._title_row(title_id)

@@ -28,7 +28,9 @@
         },
         "covers": [
           "english"
-        ]
+        ],
+        "effectiveTier": 3,
+        "frenchDub": "unknown"
       },
       {
         "path": "/media/movies/Nowhere/Nowhere.mkv",
@@ -38,7 +40,9 @@
         "tier": null,
         "tierLabel": null,
         "streams": null,
-        "covers": null
+        "covers": null,
+        "effectiveTier": null,
+        "frenchDub": null
       }
     ]
   }
