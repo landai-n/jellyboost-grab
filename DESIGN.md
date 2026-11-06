@@ -42,7 +42,8 @@ jellyboost-grab does the whole job with our rules from the start: choose, downlo
 
 1. **The goal is a file everyone in the household can watch.**
    - The household is the set of people Jellyboost knows, with the languages they understand (Settings → Langue).
-   - For each title, the **required tier** follows from those languages and the original language (the ladders of `tiers.py`). Today's household needs French and English.
+   - What gets downloaded follows one ladder for the whole household, set by an administrator on grab's settings page: the dub languages (audio wanted) and the subtitle languages (the first one required), most important first. People's own languages decide what each of them is shown and played, and what the ladder should cover (grab warns about a household language the lists leave out), but never the downloads by themselves: one person's profile must not change what is replaced for everyone.
+   - For each title, the **required tier** follows from that ladder and the original language (`tiers.py`). Today's lists: dub French; subtitles English, French.
    - The tiers stay as they are; what changes is that they're read from Jellyboost instead of being fixed.
 2. **Tiers are measured, never guessed.** A file's tier comes from ffprobe and its sidecar files. A release's tier before download is an estimate with a confidence; the choice is made on the estimate, and the result is checked on the file.
 3. **The current file is never removed without a measured better one.** This is the walk's rule, applied to the first download and to combined files.

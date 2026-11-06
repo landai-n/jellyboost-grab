@@ -22,7 +22,7 @@
       "available": true,
       "wanted": true,
       "source": "library",
-      "addedAt": "2026-11-06T19:44:48+00:00",
+      "addedAt": "2026-11-06T20:03:22+00:00",
       "requestedBy": null,
       "hasFile": true,
       "tier": 2,
@@ -52,7 +52,7 @@
               "english"
             ],
             "state": "current",
-            "measuredAt": "2026-11-06T19:44:48+00:00",
+            "measuredAt": "2026-11-06T20:03:22+00:00",
             "episodeId": 1,
             "origin": "library",
             "replacedAt": null
@@ -81,11 +81,14 @@
       "downloading": false,
       "upgradeRequested": 0,
       "effectiveTier": 2,
-      "frenchDub": {
-        "value": "yes",
-        "mark": null,
-        "seen": "yes"
-      },
+      "dubs": [
+        {
+          "language": "french",
+          "value": "yes",
+          "mark": null,
+          "seen": "yes"
+        }
+      ],
       "seasons": [
         {
           "season": 1,

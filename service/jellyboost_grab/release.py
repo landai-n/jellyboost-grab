@@ -37,6 +37,21 @@ _LANG_TAGS = {
 }
 _DUBBED = re.compile(r"\b(dubbed|dub|eng(?:lish)?[ ._-]?dub(?:bed)?)\b", re.IGNORECASE)
 _AUDIO_DESC = re.compile(r"\bAD\b")
+# Language words in titles (the French scene's are lang_class). Short codes that are also words (nor, dan, fin, esp)
+# are left out: a false language only moves a prior, which NFOs, probes and measured files correct.
+_LANG_WORDS = {
+    "english": r"english|eng", "german": r"german|deutsch|ger", "italian": r"italian|italiano|ita",
+    "spanish": r"spanish|castellano|espanol|latino|spa", "swedish": r"swedish|swe", "norwegian": r"norwegian",
+    "danish": r"danish", "finnish": r"finnish", "dutch": r"dutch|flemish", "polish": r"polish",
+    "portuguese": r"portuguese|ptbr|pt[ ._-]br", "russian": r"russian|rus", "japanese": r"japanese|jpn",
+    "korean": r"korean|kor", "chinese": r"chinese|mandarin|cantonese|chs|cht", "hindi": r"hindi",
+    "turkish": r"turkish", "arabic": r"arabic", "hebrew": r"hebrew", "czech": r"czech", "hungarian": r"hungarian",
+    "ukrainian": r"ukrainian", "icelandic": r"icelandic",
+}
+_NORDIC = ("swedish", "norwegian", "danish", "finnish")
+_AUDIO_WORDS = {k: re.compile(rf"\b({v})(?![ ._-]?subs?\b)\b", re.IGNORECASE) for k, v in _LANG_WORDS.items()}
+_SUB_WORDS = {k: re.compile(rf"\b({v})[ ._-]?(subs?|subtitles?|subbed)\b|\bsubs?[ ._-]?({v})\b", re.IGNORECASE)
+              for k, v in _LANG_WORDS.items()}
 _ENG_SUBS = re.compile(r"\b(eng(?:lish)?[ ._-]?subs?|subs?[ ._-]?eng(?:lish)?|multisubs?|multi[ ._-]?subs?)\b", re.IGNORECASE)
 
 
@@ -57,6 +72,8 @@ class Release:
     lang_class: str = PLAIN       # multi, vf, vostfr, plain
     dubbed: bool = False          # DUBBED / DUAL: an English dub is likely
     eng_subs: bool = False        # the title promises English subtitles
+    audio_languages: list[str] = field(default_factory=list)  # languages the title names as audio (not French)
+    sub_languages: list[str] = field(default_factory=list)    # ... and as subtitles
     audio_description: bool = False
     bad: bool = False             # cam, telesync, 3D
 
@@ -136,6 +153,11 @@ def parse(title: str) -> Release:
             break
     r.dubbed = bool(_DUBBED.search(spaced)) or bool(re.search(r"\bdual\b", spaced, re.IGNORECASE))
     r.eng_subs = bool(_ENG_SUBS.search(spaced))
+    tags = spaced[cut:]  # after the title: "The German" is a name, not a language
+    r.sub_languages = [k for k, rx in _SUB_WORDS.items() if rx.search(tags)]
+    r.audio_languages = [k for k, rx in _AUDIO_WORDS.items() if rx.search(tags) and k not in r.sub_languages]
+    if re.search(r"\bnordic\b", tags, re.IGNORECASE):
+        r.audio_languages += [k for k in _NORDIC if k not in r.audio_languages]
     r.audio_description = bool(_AUDIO_DESC.search(spaced))
     r.bad = bool(_BAD.search(spaced))
     r.name = norm(spaced[:cut])

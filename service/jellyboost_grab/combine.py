@@ -1,7 +1,7 @@
 """Combination plans (DESIGN.md, "Combining releases to reach the required tier").
 
 When the best single release falls short of tier 1, a plan keeps it as the base (its video) and takes the
-missing tracks from donors: the original or a dubbed audio, English or French subtitles. A plan is only
+missing tracks from donors: the original or a dubbed audio, subtitles (the ladder's languages, est.feature_names). A plan is only
 recorded until the alignment checks have passed their measurements on our films (Conf.combine): nothing
 is downloaded for it. Pure functions, no I/O.
 """
@@ -12,7 +12,6 @@ from . import tiers
 from .choose import Candidate
 from .release import parse
 
-TRACKS = ("orig", "fr_audio", "en_audio", "en_subs", "fr_subs")  # what a donor can give: all five features
 LIKELY = 0.5        # a feature this probable counts as present
 MAX_DONORS = 2      # each donor is a full download
 MIN_GAIN = 0.5      # expected tiers a plan must win over its base
@@ -36,7 +35,7 @@ def _combined(p: dict[str, float], donors: list[tuple[Candidate, list[str]]]) ->
     out = dict(p)
     for d, tracks in donors:
         for t in tracks:
-            out[t] = max(out[t], d.estimate.p[t])
+            out[t] = max(out.get(t, 0.0), d.estimate.p.get(t, 0.0))
     return out
 
 
@@ -47,12 +46,10 @@ def plan(base: Candidate, others: list[Candidate], original_language: str | None
     if e is None or e.likely_tier == 1:
         return None
     orig = tiers.lang_key(original_language)
-    missing = [t for t in TRACKS if e.p[t] < LIKELY]
-    # the original audio of an English or French title is the English or French audio: one track, not two
-    if orig == "english":
-        missing = [t for t in missing if t != "en_audio"]
-    elif orig == "french":
-        missing = [t for t in missing if t != "fr_audio"]
+    missing = [t for t in est.feature_names() if e.p.get(t, 0.0) < LIKELY]  # what a donor can give: every feature
+    # the original audio of a title in a ladder language is that language's audio: one track, not two
+    if orig in est.audio_languages():
+        missing = [t for t in missing if t != est.audio_feature(orig)]
     if not missing:
         return None
     pool = [c for c in others if c is not base and c.estimate is not None]
@@ -64,7 +61,7 @@ def plan(base: Candidate, others: list[Candidate], original_language: str | None
         for c in pool:
             if any(c is d for d, _ in donors):
                 continue
-            tracks = [t for t in missing if c.estimate.p[t] >= LIKELY and c.estimate.p[t] > p[t]]
+            tracks = [t for t in missing if c.estimate.p.get(t, 0.0) >= LIKELY and c.estimate.p.get(t, 0.0) > p.get(t, 0.0)]
             if not tracks:
                 continue
             got = est._expect(_combined(p, [(c, tracks)]), original_language, e.source, {})
@@ -97,22 +94,23 @@ def plan(base: Candidate, others: list[Candidate], original_language: str | None
 
 
 # ---------------------------------------------------------------- dubs for the file in the library (carried out)
-AUDIO_FEATURE = {"french": "fr_audio", "english": "en_audio"}  # else the original language: "orig"
 MAX_DUB_DONORS = 3  # tried in order, one at a time
 
 
 def _feature(lang: str, original_language: str | None) -> str:
-    return "orig" if lang == tiers.lang_key(original_language) else AUDIO_FEATURE.get(lang, "")
+    if lang == tiers.lang_key(original_language):
+        return "orig"
+    return est.audio_feature(lang) if lang in est.audio_languages() else ""
 
 
 def useful_audio(current: dict, original_language: str | None) -> list[tuple[str, int]]:
     """[(language, tier it reaches)]: the audio languages the file lacks whose addition lowers its tier, the original
-    first, then French, then English."""
+    first, then the dub languages, then the first subtitle language's."""
     cs = current.get("streams") or {}
     cur = tiers.Streams(audio=list(cs.get("audio", [])), subs=list(cs.get("subs", [])))
     cur_tier = current.get("tier") or tiers.measure(cur, original_language).tier
     out = []
-    for lang in dict.fromkeys([tiers.lang_key(original_language), "french", "english"]):
+    for lang in dict.fromkeys([tiers.lang_key(original_language), *est.audio_languages()]):
         if lang in ("", "und") or lang in cur.audio:
             continue
         tier = tiers.measure(tiers.Streams(audio=cur.audio + [lang], subs=cur.subs), original_language).tier

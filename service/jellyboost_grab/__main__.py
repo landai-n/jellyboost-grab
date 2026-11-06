@@ -117,12 +117,12 @@ def background(parts: Parts, stop: threading.Event, retry: float = RETRY) -> thr
         log.info("Jellyboost %s answers", parts.jellyboost.version or "?")
         try:
             langs = parts.jellyboost.languages()
-            beyond = tiers.set_household(langs.get("household") or [])
-            log.info("household languages from Jellyboost: %s", ", ".join(tiers.HOUSEHOLD))
-            if beyond:
-                log.warning("the tiers only rank French and English: %s count for coverage only", ", ".join(beyond))
+            log.info("tiers: dubs %s; subtitles %s", ", ".join(tiers.DUBS) or "none", ", ".join(tiers.SUBS))
+            beyond = tiers.beyond_ladder(langs.get("household") or [])
+            if beyond:  # the dashboard's lists decide; Jellyboost's household only tells what they may lack
+                log.warning("Jellyboost's household languages not in the tier lists: %s", ", ".join(beyond))
         except Exception as e:  # noqa: BLE001
-            log.warning("languages (keeping %s): %s", ", ".join(tiers.HOUSEHOLD), e)
+            log.warning("languages from Jellyboost: %s", e)
         try:
             fixed = parts.library.normalize_languages()
             if fixed:

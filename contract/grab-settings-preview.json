@@ -1,0 +1,123 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/settings/preview",
+    "body": {
+      "dubLanguages": "french, spanish",
+      "subLanguages": "english, french"
+    },
+    "auth": "bearer"
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "files": 3,
+      "titles": 2,
+      "floor": 0,
+      "belowBest": 2,
+      "floorNow": 0,
+      "belowBestNow": 2,
+      "ladder": [
+        {
+          "tier": 1,
+          "label": "T1",
+          "original": true,
+          "audio": [
+            "french",
+            "spanish"
+          ],
+          "subs": [
+            "english",
+            "french"
+          ]
+        },
+        {
+          "tier": 2,
+          "label": "T2",
+          "original": true,
+          "audio": [
+            "french",
+            "spanish"
+          ],
+          "subs": [
+            "english"
+          ]
+        },
+        {
+          "tier": 3,
+          "label": "T3",
+          "original": true,
+          "audio": [
+            "french"
+          ],
+          "subs": [
+            "english",
+            "french"
+          ]
+        },
+        {
+          "tier": 4,
+          "label": "T4",
+          "original": true,
+          "audio": [
+            "french"
+          ],
+          "subs": [
+            "english"
+          ]
+        },
+        {
+          "tier": 5,
+          "label": "T5",
+          "original": true,
+          "audio": [
+            "spanish"
+          ],
+          "subs": [
+            "english",
+            "french"
+          ]
+        },
+        {
+          "tier": 6,
+          "label": "T6",
+          "original": true,
+          "audio": [
+            "spanish"
+          ],
+          "subs": [
+            "english"
+          ]
+        },
+        {
+          "tier": 7,
+          "label": "T7",
+          "original": true,
+          "audio": [],
+          "subs": [
+            "english",
+            "french"
+          ]
+        },
+        {
+          "tier": 8,
+          "label": "T8",
+          "original": true,
+          "audio": [],
+          "subs": [
+            "english"
+          ]
+        },
+        {
+          "tier": 9,
+          "label": "T9",
+          "original": false,
+          "audio": [
+            "english"
+          ],
+          "subs": []
+        }
+      ]
+    }
+  }
+}

@@ -52,6 +52,10 @@ class Conf:
     library_hours: float = 6
     tmdb_hours: float = 24
     follow_returning: bool = True     # series in the library follow new episodes when TMDB says "Returning Series"
+    # ---- the tier ladder (tiers.set_ladder): audio wanted in the dub languages, subtitles in the subtitle languages,
+    # the first of which is required; comma-separated language names or codes, most important first
+    dub_languages: str = "french"
+    sub_languages: str = "english, french"
     auto_upgrade: bool = False        # files below tier 1 are searched again on their own (else only when asked)
     # ---- dubs (combine.dub_plan): when an upgrade finds no better release, a donor's audio track is merged into the
     # file by the align worker (jellyboost-align serve), through a jobs folder both see at the same path

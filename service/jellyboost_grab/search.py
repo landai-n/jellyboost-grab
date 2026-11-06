@@ -282,19 +282,30 @@ class Searcher:
         return out
 
     def _note_dub(self, title: dict, cands: list[Candidate], current: dict | None) -> None:
-        """Whether a French dub exists, from what this search found (tiers.french_dub): a release of the title tagged
-        MULTi or VF, or French audio in the file we have, says yes; DUB_EVIDENCE releases of the title without any
-        says none, until one shows up. A title in French has nothing to dub."""
-        if tiers.ladder_of(title.get("original_language")) != "standard":
-            return
+        """Whether a dub exists in each dub language, from what this search found (tiers.dub_state): a release of the
+        title that names it (French: MULTi or VF), or that audio in the file we have, says yes. For French, whose
+        releases are tagged, DUB_EVIDENCE releases of the title without any also say none, until one shows up; other
+        languages are rarely in the titles of these indexers, so only an administrator says none."""
+        orig = tiers.lang_key(title.get("original_language"))
         matched = [c for c in cands if c.rejected not in NOT_THE_TITLE]
-        has = "french" in ((current or {}).get("streams") or {}).get("audio", []) or \
-            any(c.release.lang_class in (MULTI, VF) for c in matched)
-        seen = tiers.DUB_YES if has else tiers.DUB_NONE if len(matched) >= DUB_EVIDENCE else None
-        if seen and seen != title.get("french_dub_seen"):
-            self.store.update("titles", title["id"], {"french_dub_seen": seen})
-            title["french_dub_seen"] = seen
-            self.store.event("french-dub", title["id"], seen=seen, releases=len(matched))
+        audio = ((current or {}).get("streams") or {}).get("audio", [])
+        dubs = dict(title.get("dubs") or {})
+        for lang in tiers.DUBS:
+            if lang == orig:
+                continue
+            if lang == "french":
+                has = any(c.release.lang_class in (MULTI, VF) for c in matched)
+            else:
+                has = any(lang in c.release.audio_languages for c in matched)
+            seen = (tiers.DUB_YES if has or lang in audio else
+                    tiers.DUB_NONE if lang == "french" and len(matched) >= DUB_EVIDENCE else None)
+            entry = dict(dubs.get(lang) or {})
+            if seen and seen != entry.get("seen"):
+                dubs[lang] = {**entry, "seen": seen}
+                self.store.event("dub-seen", title["id"], language=lang, seen=seen, releases=len(matched))
+        if dubs != (title.get("dubs") or {}):
+            self.store.update("titles", title["id"], {"dubs": dubs})
+            title["dubs"] = dubs
 
     def _dub_plan(self, out: dict, current: dict | None, whole: list[Candidate], target: Target, season_search: bool) -> None:
         """A dub for the file we have (carried out when Conf.combine_dubs): when no release is better alone, or when

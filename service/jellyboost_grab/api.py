@@ -20,6 +20,7 @@ from . import __version__, tiers
 from . import store as st
 from .align import AlignJobs
 from .config import Conf
+from . import settings as st_settings
 from .settings import Settings
 
 log = logging.getLogger("jellyboost-grab.api")
@@ -71,9 +72,9 @@ def title_summary(t: dict, agg: dict, today: str) -> dict:
             "tierLabel": tiers.label(tier) if files.get("n") else None, "episodes": counts,
             "searching": bool(agg.get("searching")), "downloading": bool(agg.get("downloads")),
             "upgradeRequested": agg.get("upgrades") or 0,
-            # relative to what exists: without a French dub, T3/T4/T5 count as T1/T2/T3 (tiers.effective)
+            # relative to what exists: a dub language without any dub counts as met (tiers.effective_of)
             "effectiveTier": tiers.effective_of(tier, t) if files.get("n") else None,
-            "frenchDub": {"value": tiers.french_dub(t), "mark": t.get("french_dub"), "seen": t.get("french_dub_seen")}}
+            "dubs": tiers.dubs_json(t)}
 
 
 def episodes_label(eps: list[dict]) -> str | None:
@@ -225,11 +226,13 @@ class Api:
             ("GET", r"/events", self.events),
             ("GET", r"/settings", self.settings_get),
             ("PATCH", r"/settings", self.settings_patch),
+            ("POST", r"/settings/preview", self.settings_preview),
             ("GET", r"/seeding", self.seeding),
             ("DELETE", r"/seeding/(\d+)", self.seeding_stop),
             ("GET", r"/wanted", self.wanted),
             ("POST", r"/titles/(\d+)/stop", self.title_stop),
-            ("POST", r"/titles/(\d+)/french-dub", self.title_french_dub),
+            ("POST", r"/titles/(\d+)/dub", self.title_dub),
+            ("POST", r"/titles/(\d+)/french-dub", self.title_french_dub),  # 1.5.5
             ("POST", r"/titles/(\d+)/upgrade", self.title_upgrade),
             ("DELETE", r"/titles/(\d+)/upgrade", self.title_upgrade_cancel),
             ("GET", r"/reliability", self.reliability),
@@ -568,12 +571,12 @@ class Api:
         for p in paths:
             f = self.store.one("SELECT * FROM files WHERE path=? AND state='current'", (self.conf.library_path(p),))
             row = {"path": p, "titleId": None, "episodeId": None, "fileId": None, "tier": None, "tierLabel": None,
-                   "streams": None, "covers": None, "effectiveTier": None, "frenchDub": None}
+                   "streams": None, "covers": None, "effectiveTier": None}
             if f:
                 t = self.store.get("titles", f["title_id"]) or {}
                 row.update(titleId=f["title_id"], episodeId=f["episode_id"], fileId=f["id"], tier=f["tier"],
                            tierLabel=tiers.label(f["tier"]), streams=_dict(f["streams"]), covers=f["covers"],
-                           effectiveTier=tiers.effective_of(f["tier"], t), frenchDub=tiers.french_dub(t))
+                           effectiveTier=tiers.effective_of(f["tier"], t))
             out.append(row)
         return out
 
@@ -619,10 +622,19 @@ class Api:
 
     # ---- the dashboard
     def settings_get(self, q, b) -> dict:
-        return self.settings.get()
+        return {**self.settings.get(), "ladder": tiers.describe()}
 
     def settings_patch(self, q, b) -> dict:
-        return self.settings.patch(b)
+        return {**self.settings.patch(b), "ladder": tiers.describe()}
+
+    def settings_preview(self, q, b) -> dict:
+        """What the tier lists {dubLanguages, subLanguages} would move, without saving: {files, titles (whose tier
+        changes), floor, belowBest (then), floorNow, belowBestNow, ladder}. 400 for lists that cannot make a ladder."""
+        lad = tiers.make_ladder(b.get("dubLanguages", self.conf.dub_languages),
+                                b.get("subLanguages", self.conf.sub_languages))
+        now = st_settings.rank_again(self.store, dry=True)
+        then = st_settings.rank_again(self.store, lad, dry=True)
+        return {**then, "floorNow": now["floor"], "belowBestNow": now["belowBest"], "ladder": tiers.describe(lad)}
 
     def seeding(self, q, b) -> dict:
         """Finished downloads whose torrent is still in Deluge (a private one seeding), and Deluge's queue."""
@@ -740,17 +752,25 @@ class Api:
             raise ApiError(409, "nothing below tier 1")
         return {"items": n}
 
-    def title_french_dub(self, title_id, q, b) -> dict:
-        """An administrator's mark, over what the searches saw (tiers.french_dub): {"mark": "none"} no French dub
-        exists, "exists", or null to let the searches decide. Answers the title."""
-        self._title_row(title_id)
+    def title_dub(self, title_id, q, b) -> dict:
+        """An administrator's mark, over what the searches saw (tiers.dub_state): {"language": "french", "mark":
+        "none"} no dub exists in it, "exists", or null to let the searches decide. Answers the title."""
+        t = self._title_row(title_id)
+        lang = tiers.lang_key(b.get("language"))
+        if lang not in tiers.DUBS:
+            raise ApiError(400, f"language must be a dub language ({', '.join(tiers.DUBS)})")
         mark = b.get("mark")
         if mark not in ("none", "exists", None):
             raise ApiError(400, "mark must be none, exists or null")
-        self.store.update("titles", title_id, {"french_dub": mark})
-        self.store.event("french-dub", title_id, mark=mark)
+        dubs = dict(t.get("dubs") or {})
+        dubs[lang] = {**(dubs.get(lang) or {}), "mark": mark}
+        self.store.update("titles", title_id, {"dubs": dubs})
+        self.store.event("dub-mark", title_id, language=lang, mark=mark)
         self.scheduler.drop_reached(title_id)  # upgrades asked for what does not exist
         return self._title_json(title_id)
+
+    def title_french_dub(self, title_id, q, b) -> dict:
+        return self.title_dub(title_id, q, {"language": "french", "mark": b.get("mark")})
 
     def title_upgrade_cancel(self, title_id, q, b) -> dict:
         self._title_row(title_id)

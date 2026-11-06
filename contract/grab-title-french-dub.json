@@ -22,7 +22,7 @@
       "available": true,
       "wanted": true,
       "source": "library",
-      "addedAt": "2026-11-06T19:44:48+00:00",
+      "addedAt": "2026-11-06T20:03:22+00:00",
       "requestedBy": null,
       "hasFile": true,
       "tier": 3,
@@ -32,11 +32,14 @@
       "downloading": false,
       "upgradeRequested": 0,
       "effectiveTier": 1,
-      "frenchDub": {
-        "value": "none",
-        "mark": "none",
-        "seen": null
-      },
+      "dubs": [
+        {
+          "language": "french",
+          "value": "none",
+          "mark": "none",
+          "seen": null
+        }
+      ],
       "seasons": [],
       "downloads": [],
       "schedule": []

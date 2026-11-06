@@ -24,7 +24,7 @@
       "available": true,
       "wanted": true,
       "source": "request",
-      "addedAt": "2026-11-06T19:44:48+00:00",
+      "addedAt": "2026-11-06T20:03:22+00:00",
       "requestedBy": "alice",
       "hasFile": false,
       "tier": null,
@@ -34,11 +34,14 @@
       "downloading": false,
       "upgradeRequested": 0,
       "effectiveTier": null,
-      "frenchDub": {
-        "value": "unknown",
-        "mark": null,
-        "seen": null
-      },
+      "dubs": [
+        {
+          "language": "french",
+          "value": "unknown",
+          "mark": null,
+          "seen": null
+        }
+      ],
       "seasons": [],
       "downloads": [],
       "schedule": [

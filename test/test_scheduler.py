@@ -533,24 +533,24 @@ class FrenchDub(Base):
         self.build(self.plain(5))
         tid = self.movie()
         self.searcher.decide(tid)
-        self.assertEqual(self.store.get("titles", tid)["french_dub_seen"], "none")
+        self.assertEqual(self.store.get("titles", tid)["dubs"], {"french": {"seen": "none"}})
         self.prowlarr.results = self.plain(5) + [result("Movie.2000.MULTi.1080p.BluRay.x264-FR", hash_="fr")]
         self.searcher.decide(tid)
-        self.assertEqual(self.store.get("titles", tid)["french_dub_seen"], "yes")
+        self.assertEqual(self.store.get("titles", tid)["dubs"]["french"]["seen"], "yes")
 
     def test_too_few_releases_say_nothing(self):
         self.build(self.plain(4) + [result("Other.Film.2000.1080p.BluRay.x264-X")])
         tid = self.movie()
         self.searcher.decide(tid)
-        self.assertIsNone(self.store.get("titles", tid)["french_dub_seen"])
+        self.assertIsNone(self.store.get("titles", tid)["dubs"])
 
     def test_no_dub_makes_t3_the_best(self):
         self.build()
         tid = self.movie()
         self.add_file(tid, None, 3)
-        self.store.update("titles", tid, {"french_dub_seen": "none"})
+        self.store.update("titles", tid, {"dubs": {"french": {"seen": "none"}}})
         self.assertEqual(self.sched.ask_upgrade(tid), 0)
-        self.store.update("titles", tid, {"french_dub": "exists"})  # the administrator knows better
+        self.store.update("titles", tid, {"dubs": {"french": {"seen": "none", "mark": "exists"}}})  # the administrator knows better
         self.assertEqual(self.sched.ask_upgrade(tid), 1)
 
     def test_the_mark_drops_upgrades_it_makes_pointless(self):
@@ -558,7 +558,7 @@ class FrenchDub(Base):
         tid = self.movie()
         self.add_file(tid, None, 3)
         self.sched.ask_upgrade(tid)
-        self.store.update("titles", tid, {"french_dub": "none"})
+        self.store.update("titles", tid, {"dubs": {"french": {"mark": "none"}}})
         self.assertEqual(self.sched.drop_reached(tid), 1)
         self.assertEqual(self.sched._eligible(), [])
 
@@ -566,7 +566,7 @@ class FrenchDub(Base):
         self.build()
         tid = self.movie()
         self.add_file(tid, None, 4)
-        self.store.update("titles", tid, {"french_dub": "none"})
+        self.store.update("titles", tid, {"dubs": {"french": {"mark": "none"}}})
         self.assertEqual(self.sched.ask_upgrade(tid), 1)
         self.assertEqual(self.sched.drop_reached(tid), 0)
 

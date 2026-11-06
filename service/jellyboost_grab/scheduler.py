@@ -181,7 +181,7 @@ class Scheduler:
         asked = {(r["title_id"], r["season"], r["episode"])
                  for r in self.store.q("SELECT title_id, season, episode FROM schedule WHERE upgrade_at IS NOT NULL")}
         for t in self.store.q(
-                "SELECT t.id, t.wanted, t.release_date, t.original_language, t.french_dub, t.french_dub_seen,"
+                "SELECT t.id, t.wanted, t.release_date, t.original_language, t.dubs,"
                 " f.id fid, f.tier ftier,"
                 " EXISTS (SELECT 1 FROM files a WHERE a.title_id=t.id AND a.episode_id IS NULL AND a.state='archived') archived"
                 " FROM titles t LEFT JOIN files f ON f.title_id=t.id AND f.episode_id IS NULL AND f.state='current'"
@@ -200,7 +200,7 @@ class Scheduler:
             targets[(int(tid), int(season))] = r["value"]
         for e in self.store.q(
                 "SELECT e.id, e.title_id, e.season, e.episode, e.wanted, e.air_date, COUNT(f.id) nfiles, MIN(f.tier) ftier,"
-                " t.original_language, t.french_dub, t.french_dub_seen,"
+                " t.original_language, t.dubs,"
                 " MAX(f.scene_name) fscene,"
                 " EXISTS (SELECT 1 FROM files a WHERE a.episode_id=e.id AND a.state='archived') archived"
                 " FROM episodes e JOIN titles t ON t.id=e.title_id"
@@ -340,7 +340,7 @@ class Scheduler:
     # ---- asked from the dashboard
     def ask_upgrade(self, title_id: int, season: int | None = None, episode: int | None = None,
                     by: str | None = None) -> int:
-        """Search a better version of the title's files below tier 1, or below the best that exists without a French dub
+        """Search a better version of the title's files below tier 1, or below the best that exists without a dub
         (tiers.effective_of), of one season or episode, now; and of a season
         episode behind its season's target release. Returns the number of items."""
         t = self.store.get("titles", title_id)
@@ -373,7 +373,7 @@ class Scheduler:
         return len(keys)
 
     def drop_reached(self, title_id: int) -> int:
-        """Drops the upgrades asked for items already at the best that exists (after a French dub mark)."""
+        """Drops the upgrades asked for items already at the best that exists (after a dub mark)."""
         t = self.store.get("titles", title_id) or {}
         n = 0
         for r in self.store.q(

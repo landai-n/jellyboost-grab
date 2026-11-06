@@ -9,6 +9,32 @@
     "body": {
       "settings": [
         {
+          "key": "dubLanguages",
+          "group": "languages",
+          "type": "text",
+          "value": "french",
+          "default": "french",
+          "overridden": false,
+          "label": "Dub languages",
+          "help": "Audio wanted in these languages, besides the original, most important first (comma-separated, for example: French). Can be empty.",
+          "min": null,
+          "max": null,
+          "unit": null
+        },
+        {
+          "key": "subLanguages",
+          "group": "languages",
+          "type": "text",
+          "value": "english, french",
+          "default": "english, french",
+          "overridden": false,
+          "label": "Subtitle languages",
+          "help": "Subtitles wanted in these languages, most important first. The first one is required: a file without it is below the ladder unless the film is in a dub language (for example: English, French). Changing either list ranks every file again; files are still upgraded only when asked, unless automatic upgrades are on.",
+          "min": null,
+          "max": null,
+          "unit": null
+        },
+        {
           "key": "maxDownloads",
           "group": "downloads",
           "type": "int",
@@ -42,7 +68,7 @@
           "default": false,
           "overridden": false,
           "label": "Add missing dubs",
-          "help": "When a better version is asked for and no single release is better, download a release that has the missing audio (the original or French), line its audio up with the file and add it as a track. The merged file replaces the old one only if it checks out; the old one stays in the undo folder.",
+          "help": "When a better version is asked for and no single release is better, download a release that has the missing audio (the original or a dub language), line its audio up with the file and add it as a track. The merged file replaces the old one only if it checks out; the old one stays in the undo folder.",
           "min": null,
           "max": null,
           "unit": null
@@ -137,6 +163,59 @@
           "min": 0,
           "max": 365,
           "unit": "days"
+        }
+      ],
+      "ladder": [
+        {
+          "tier": 1,
+          "label": "T1",
+          "original": true,
+          "audio": [
+            "french"
+          ],
+          "subs": [
+            "english",
+            "french"
+          ]
+        },
+        {
+          "tier": 2,
+          "label": "T2",
+          "original": true,
+          "audio": [
+            "french"
+          ],
+          "subs": [
+            "english"
+          ]
+        },
+        {
+          "tier": 3,
+          "label": "T3",
+          "original": true,
+          "audio": [],
+          "subs": [
+            "english",
+            "french"
+          ]
+        },
+        {
+          "tier": 4,
+          "label": "T4",
+          "original": true,
+          "audio": [],
+          "subs": [
+            "english"
+          ]
+        },
+        {
+          "tier": 5,
+          "label": "T5",
+          "original": false,
+          "audio": [
+            "english"
+          ],
+          "subs": []
         }
       ]
     }

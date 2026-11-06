@@ -121,8 +121,9 @@ Errors are `{"error": "..."}` with 400, 401, 404, 405, 409 (500 for a bug).
 | `GET /seeding`, `DELETE /seeding/{downloadId}` | | finished downloads still seeding, Deluge's queue; stop one now |
 | `GET /wanted` | | titles with something missing, an upgrade asked for, or a download running |
 | `POST /titles/{id}/stop` | `{season?, downloads?}` | stops wanting, following and searching; cancels its downloads |
-| `POST`/`DELETE /titles/{id}/upgrade` | `{season?, episode?}` | asks for (cancels) a better version of the files below tier 1 (below the best that exists, without a French dub) |
-| `POST /titles/{id}/french-dub` | `{mark: "none" \| "exists" \| null}` | marks whether a French dub exists; null lets the searches decide. Answers the title |
+| `POST`/`DELETE /titles/{id}/upgrade` | `{season?, episode?}` | asks for (cancels) a better version of the files below tier 1 (below the best that exists, without a dub) |
+| `POST /titles/{id}/dub` | `{language, mark: "none" \| "exists" \| null}` | marks whether a dub exists in a dub language; null lets the searches decide. Answers the title (`/french-dub` `{mark}`: the same for French, 1.5.5) |
+| `POST /settings/preview` | `{dubLanguages?, subLanguages?}` | what new tier lists would change, without saving them |
 | `GET /reliability` | `kind=group\|indexer` | `{key: counts}` |
 | `GET /priors` | `group` | per group and class: `n` and feature rates |
 

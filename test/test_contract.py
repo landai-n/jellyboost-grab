@@ -277,6 +277,11 @@ def s_settings_patch(w):
 
 
 @scenario
+def s_settings_preview(w):
+    return "POST", "/settings/preview", {"dubLanguages": "french, spanish", "subLanguages": "english, french"}, True
+
+
+@scenario
 def s_seeding(w):
     return "GET", "/seeding", None, True
 
@@ -294,6 +299,11 @@ def s_wanted(w):
 @scenario
 def s_title_stop(w):
     return "POST", f"/titles/{w.series_id}/stop", {"season": 1}, True
+
+
+@scenario
+def s_title_dub(w):
+    return "POST", f"/titles/{w.movie_id}/dub", {"language": "french", "mark": "none"}, True
 
 
 @scenario

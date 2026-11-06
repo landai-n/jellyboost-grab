@@ -94,7 +94,7 @@ CREATE TABLE IF NOT EXISTS torrents (key TEXT PRIMARY KEY, files TEXT, nfo TEXT,
 CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT);
 """
 JSON_COLS = {"names", "streams", "covers", "decision", "episode_ids", "release", "expected", "measured", "data",
-             "files", "nfo", "probe"}
+             "files", "nfo", "probe", "dubs"}
 COUNTERS = ("grabbed", "imported", "failed", "blocklisted", "stalled", "honest", "overpromised")
 MOVIE = -1  # season and episode of a movie in the schedule
 
@@ -125,11 +125,17 @@ class Store:
             cols = {r[1] for r in self.c.execute("PRAGMA table_info(titles)")}
             if "runtime" not in cols:
                 self.c.execute("ALTER TABLE titles ADD COLUMN runtime INTEGER")
-            for col in ("french_dub", "french_dub_seen"):
-                # whether a French dub exists: marked by an administrator ('none' | 'exists'), seen by the searches
-                # ('yes' | 'none'); null: not known (tiers.french_dub)
-                if col not in cols:
-                    self.c.execute(f"ALTER TABLE titles ADD COLUMN {col} TEXT")
+            if "dubs" not in cols:
+                # whether a dub exists, per dub language: {language: {"mark": "none" | "exists" | null (an
+                # administrator's), "seen": "yes" | "none" | null (the searches')}} (tiers.dub_state)
+                self.c.execute("ALTER TABLE titles ADD COLUMN dubs TEXT")
+            if "french_dub" in cols:  # 1.5.5 kept the French one in two columns
+                for r in self.c.execute("SELECT id, french_dub, french_dub_seen FROM titles WHERE dubs IS NULL"
+                                        " AND (french_dub IS NOT NULL OR french_dub_seen IS NOT NULL)").fetchall():
+                    self.c.execute("UPDATE titles SET dubs=? WHERE id=?",
+                                   (json.dumps({"french": {"mark": r[1], "seen": r[2]}}), r[0]))
+                self.c.execute("UPDATE titles SET french_dub=NULL, french_dub_seen=NULL")
+                self.c.commit()
             if "upgrade_at" not in {r[1] for r in self.c.execute("PRAGMA table_info(schedule)")}:
                 # when a better version was asked for (null: none asked; upgrades are searched only when asked)
                 self.c.execute("ALTER TABLE schedule ADD COLUMN upgrade_at TEXT")

@@ -6,14 +6,17 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 
+from . import tiers
 from .config import Conf
+
+LADDER = ("dub_languages", "sub_languages")
 
 
 @dataclass(frozen=True)
 class Setting:
     field: str            # the Conf field
     key: str              # the API name
-    group: str            # downloads | upgrades | private | library
+    group: str            # languages | downloads | upgrades | private | library
     label: str
     help: str
     min: float | None = None
@@ -22,6 +25,13 @@ class Setting:
 
 
 SETTINGS = [
+    Setting("dub_languages", "dubLanguages", "languages", "Dub languages",
+            "Audio wanted in these languages, besides the original, most important first (comma-separated, for "
+            "example: French). Can be empty."),
+    Setting("sub_languages", "subLanguages", "languages", "Subtitle languages",
+            "Subtitles wanted in these languages, most important first. The first one is required: a file without it "
+            "is below the ladder unless the film is in a dub language (for example: English, French). Changing either "
+            "list ranks every file again; files are still upgraded only when asked, unless automatic upgrades are on."),
     Setting("max_downloads", "maxDownloads", "downloads", "Downloads at once",
             "Full downloads running together (probes and NFO reads do not count).", 1, 20),
     Setting("auto_upgrade", "autoUpgrade", "upgrades", "Upgrade files automatically",
@@ -29,7 +39,7 @@ SETTINGS = [
             "On: every file below tier 1 is searched again on its own."),
     Setting("combine_dubs", "combineDubs", "upgrades", "Add missing dubs",
             "When a better version is asked for and no single release is better, download a release that has the "
-            "missing audio (the original or French), line its audio up with the file and add it as a track. The merged "
+            "missing audio (the original or a dub language), line its audio up with the file and add it as a track. The merged "
             "file replaces the old one only if it checks out; the old one stays in the undo folder."),
     Setting("private_indexers", "privateIndexers", "private", "Private trackers",
             "Prowlarr indexers with a ratio to keep, comma-separated. At equal quality a public release wins; an upgrade "
@@ -77,8 +87,9 @@ def _coerce(s: Setting, kind: str, raw):
 
 
 class Settings:
-    def __init__(self, conf: Conf, store):
+    def __init__(self, conf: Conf, store, on_ladder=None):
         self.conf, self.store = conf, store
+        self.on_ladder = on_ladder or (lambda: rank_again(store))  # the ladder changed: every file ranked again
         self.defaults = {s.field: getattr(conf, s.field) for s in SETTINGS}  # the environment's values
         self.apply()
 
@@ -103,6 +114,12 @@ class Settings:
                 except ValueError:
                     pass  # a value saved by an older version that no longer fits: the default
             setattr(self.conf, s.field, value)
+        try:
+            changed = tiers.set_ladder(self.conf.dub_languages, self.conf.sub_languages)
+        except ValueError:  # a value an older version accepted: the environment's lists
+            changed = tiers.set_ladder(self.defaults["dub_languages"], self.defaults["sub_languages"])
+        if changed:
+            self.on_ladder()
 
     def get(self) -> dict:
         stored = self._stored()
@@ -119,6 +136,13 @@ class Settings:
             if s is None:
                 raise ValueError(f"unknown setting {key}")
             changes[s] = None if raw is None else _coerce(s, _type(self.defaults[s.field]), raw)
+        if any(s.field in LADDER for s in changes):  # the two lists make one ladder: checked together
+            value = {f: next((v for s, v in changes.items() if s.field == f), getattr(self.conf, f)) for f in LADDER}
+            value = {f: self.defaults[f] if v is None else v for f, v in value.items()}
+            lad = tiers.make_ladder(value["dub_languages"], value["sub_languages"])
+            for s in list(changes):
+                if s.field in LADDER and changes[s] is not None:  # stored as the names tiers knows
+                    changes[s] = ", ".join(lad.dubs if s.field == "dub_languages" else lad.subs)
         for s, value in changes.items():
             if value is None:
                 self.store.x("DELETE FROM kv WHERE key=?", (f"setting:{s.field}",))
@@ -128,3 +152,33 @@ class Settings:
             self.apply()
             self.store.event("settings", None, changed={s.key: v for s, v in changes.items()})
         return self.get()
+
+
+def rank_again(store, ladder: tiers.Ladder | None = None, dry: bool = False) -> dict:
+    """Every measured file's tier on the current ladder (or `ladder`), from its stored streams. Returns {files: whose
+    tier changes, floor: files in the library below the ladder, belowBest: titles in the library below the best that
+    exists}: the last two mean the same on any ladder, tier numbers do not. `dry` changes nothing (a preview)."""
+    lad = ladder or tiers.current_ladder()
+    moved, titles, floor, below = 0, set(), 0, set()
+    rows = store.q("SELECT f.id, f.title_id, f.streams, f.tier, f.covers, f.state, t.original_language, t.dubs FROM files f"
+                   " JOIN titles t ON t.id=f.title_id WHERE f.streams IS NOT NULL")
+    for f in rows:
+        st = f["streams"] or {}
+        streams = tiers.Streams(audio=list(st.get("audio") or []), subs=list(st.get("subs") or []))
+        tier = tiers.measure(streams, f["original_language"], lad).tier
+        if f["state"] == "current":
+            floor += tier >= lad.floor
+            if (tiers.effective_of(tier, f, lad) or 0) > 1:
+                below.add(f["title_id"])
+        covers = tiers.covers(streams, f["original_language"])  # the household is the ladder's languages
+        if not dry and covers != (f["covers"] or []) and tier == f["tier"]:
+            store.update("files", f["id"], {"covers": covers})
+        if tier == f["tier"]:
+            continue
+        moved += 1
+        titles.add(f["title_id"])
+        if not dry:
+            store.update("files", f["id"], {"tier": tier, "covers": covers})
+    if not dry and moved:
+        store.event("ranked-again", None, files=moved, titles=len(titles))
+    return {"files": moved, "titles": len(titles), "floor": floor, "belowBest": len(below)}

@@ -2,7 +2,18 @@
 """Release tiers: what a file actually has (measured) and what a release title
 promises (promised). Pure functions, no I/O.
 
-Tiers are integers, lower is better:
+Tiers are integers, lower is better. The ladder is built from two ordered lists set on the dashboard
+(Conf.dub_languages, Conf.sub_languages; set_ladder):
+
+  required   the original audio and subtitles in the first subtitle language; a title whose original
+             language is a dub language only needs its audio
+  wants      in order: audio in each dub language (but the original's), then subtitles in each other
+             subtitle language (all of them for a title in a dub language)
+  tier       1 + the missing wants read as a binary number, the first want weighing most: with k wants,
+             tiers 1..2^k; LAST (2^k + 1): audio in the first subtitle language without the required
+             subtitles; FLOOR (2^k + 2): below the ladder
+
+With the defaults (dub: French; subtitles: English, French), as before:
 
   standard ladder (original language is not French)
     1  original audio + French audio, English + French subs
@@ -17,8 +28,7 @@ Tiers are integers, lower is better:
     4  French audio, no subs
   FLOOR (6): below the ladder
 
-When no French dub exists at all (see dub_evidence), the standard tiers 3-5
-count as 1-3: the French-audio tiers are out of reach.
+When no dub exists in a dub language (see french_dub / dub_state), its wants count as met: effective_of.
 """
 from __future__ import annotations
 
@@ -26,8 +36,11 @@ import re
 from dataclasses import dataclass, field
 
 FLOOR = 6
-LAST = 5  # standard ladder: English audio without English subs
+LAST = 5  # standard ladder: audio in the first subtitle language without its subtitles
 BEST = 1
+DUBS: tuple[str, ...] = ("french",)             # audio wanted in these (set_ladder)
+SUBS: tuple[str, ...] = ("english", "french")   # subtitles wanted in these; the first one is required
+MAX_LANGUAGES = 6  # dub + subtitle languages: up to 32 tiers
 
 # Language names as Radarr/Sonarr spell them -> ISO 639 codes seen in files.
 LANG_CODES: dict[str, set[str]] = {
@@ -169,74 +182,144 @@ def sidecar_langs(video_name: str, names: list[str]) -> list[str]:
 
 @dataclass
 class Tier:
-    tier: int                 # 1..4, FLOOR
-    ladder: str               # "standard" | "french"
-    original: bool            # has the original audio (French ladder: French audio)
-    fr_audio: bool
-    en_subs: bool
-    fr_subs: bool
+    tier: int                 # 1..2^k, LAST or FLOOR
+    ladder: str               # "standard", or the dub language the title is in
+    original: bool            # has the original audio
+    have: dict[str, bool] = field(default_factory=dict)  # each want ("audio:french", "subs:english") -> present
 
     @property
     def floor(self) -> bool:
         return self.tier >= FLOOR
 
+    @property
+    def fr_audio(self) -> bool:
+        return self.have.get("audio:french", self.ladder == "french" and self.original)
+
     def to_dict(self) -> dict:
-        return {"tier": self.tier, "ladder": self.ladder, "original": self.original,
-                "frAudio": self.fr_audio, "enSubs": self.en_subs, "frSubs": self.fr_subs}
+        return {"tier": self.tier, "ladder": self.ladder, "original": self.original, "have": self.have}
 
 
-def ladder_of(original_language: str | None) -> str:
-    return "french" if lang_key(original_language) == "french" else "standard"
+@dataclass(frozen=True)
+class Ladder:
+    dubs: tuple[str, ...]
+    subs: tuple[str, ...]
+
+    @property
+    def last(self) -> int:
+        return 2 ** (len(self.dubs) + len(self.subs) - 1) + 1
+
+    @property
+    def floor(self) -> int:
+        return self.last + 1
 
 
-def rank(ladder: str, original: bool, fr_audio: bool, en: bool, fr: bool, en_audio: bool = False) -> int:
-    if ladder == "french":
-        if not fr_audio:
-            return FLOOR
-        if en and fr:
-            return 1
-        if en:
-            return 2
-        if fr:
-            return 3
-        return 4
-    if not original or not en:
-        return LAST if en_audio else FLOOR
-    if fr_audio:
-        return 1 if fr else 2
-    return 3 if fr else 4
+def make_ladder(dubs, subs) -> Ladder:
+    """The ladder from the dashboard's two lists (language names or codes, or comma-separated texts). Raises
+    ValueError for an empty subtitle list, an unknown language or too many languages."""
+    d, s = _languages(dubs), _languages(subs)
+    if not s:
+        raise ValueError("at least one subtitle language is needed")
+    if len(d) + len(s) > MAX_LANGUAGES:
+        raise ValueError(f"at most {MAX_LANGUAGES} dub and subtitle languages together")
+    return Ladder(d, s)
 
 
-def measure(streams: Streams, original_language: str | None) -> Tier:
-    """Tier of a file from its stream languages and the item's original language."""
-    ladder = ladder_of(original_language)
+def current_ladder() -> Ladder:
+    return Ladder(DUBS, SUBS)
+
+
+def set_ladder(dubs, subs) -> bool:
+    """Makes the ladder the current one; returns whether it changed."""
+    global DUBS, SUBS, LAST, FLOOR, HOUSEHOLD
+    lad = make_ladder(dubs, subs)
+    changed = lad != current_ladder()
+    DUBS, SUBS, LAST, FLOOR = lad.dubs, lad.subs, lad.last, lad.floor
+    HOUSEHOLD = tuple(dict.fromkeys(lad.dubs + lad.subs))
+    return changed
+
+
+def _languages(names) -> tuple[str, ...]:
+    if isinstance(names, str):
+        names = [x for x in names.split(",")]
+    out = []
+    for n in names:
+        if not str(n).strip():
+            continue
+        key = lang_key(str(n))
+        if key not in LANG_CODES or key in ("spanish (latino)", "portuguese (brazil)"):
+            raise ValueError(f"unknown language {str(n).strip()!r}")
+        out.append(key)
+    return tuple(dict.fromkeys(out))
+
+
+def describe(ladder: Ladder | None = None) -> list[dict]:
+    """The tiers of a film whose original language is not a dub language, for the dashboard: what each needs."""
+    lad = ladder or current_ladder()
+    wants = wants_of("", lad)
+    out = []
+    for t in range(1, 2 ** len(wants) + 1):
+        missing = t - 1
+        have = [w for i, w in enumerate(wants) if not missing & (1 << (len(wants) - 1 - i))]
+        out.append({"tier": t, "label": label_of(t, lad), "original": True,
+                    "audio": [x for k, x in have if k == "audio"],
+                    "subs": [lad.subs[0]] + [x for k, x in have if k == "subs"]})
+    out.append({"tier": lad.last, "label": label_of(lad.last, lad), "original": False, "audio": [lad.subs[0]], "subs": []})
+    return out
+
+
+def label_of(tier: int, ladder: Ladder) -> str:
+    return "below floor" if tier >= ladder.floor else f"T{tier}"
+
+
+def ladder_of(original_language: str | None, ladder: Ladder | None = None) -> str:
+    orig = lang_key(original_language)
+    return orig if orig in (ladder or current_ladder()).dubs else "standard"
+
+
+def wants_of(original_language: str | None, ladder: Ladder | None = None) -> list[tuple[str, str]]:
+    """The wants, in order: ("audio", language) and ("subs", language)."""
+    lad = ladder or current_ladder()
+    orig = lang_key(original_language)
+    dub_orig = orig in lad.dubs
+    return [("audio", d) for d in lad.dubs if d != orig] + [("subs", s) for s in (lad.subs if dub_orig else lad.subs[1:])]
+
+
+def _encode(have: list[bool]) -> int:
+    return 1 + sum((not h) << (len(have) - 1 - i) for i, h in enumerate(have))
+
+
+def measure(streams: Streams, original_language: str | None, ladder: Ladder | None = None) -> Tier:
+    """Tier of a file from its stream languages and the item's original language (on the current ladder, or on
+    `ladder`: a preview)."""
+    lad = ladder or current_ladder()
     orig = lang_key(original_language)
     audio = streams.audio
     only_und = len(audio) == 1 and audio[0] == "und"
-    has_orig = only_und or (orig not in ("", "und") and orig in audio)
-    if orig in ("", "und"):  # original language unknown: any audio counts
-        has_orig = bool(audio)
-    fr_audio = "french" in audio or (ladder == "french" and only_und)
-    en = "english" in streams.subs
-    fr = "french" in streams.subs
-    en_audio = "english" in audio or (orig == "english" and only_und)
-    t = rank(ladder, has_orig, fr_audio, en, fr, en_audio)
-    return Tier(t, ladder, has_orig if ladder == "standard" else fr_audio, fr_audio, en, fr)
+    has_orig = bool(audio) if orig in ("", "und") else only_und or orig in audio
+
+    def has_audio(lang: str) -> bool:  # a lone undefined track is the original audio
+        return lang in audio or (only_und and orig == lang)
+
+    wants = wants_of(orig, lad)
+    have = {f"{kind}:{lang}": has_audio(lang) if kind == "audio" else lang in streams.subs for kind, lang in wants}
+    dub_orig = orig in lad.dubs
+    if has_orig and (dub_orig or lad.subs[0] in streams.subs):
+        t = _encode(list(have.values()))
+    elif not dub_orig and has_audio(lad.subs[0]):
+        t = lad.last
+    else:
+        t = lad.floor
+    return Tier(t, ladder_of(orig, lad), has_orig, have)
 
 
 # ---- coverage: which household languages a file serves, whatever its tier
-HOUSEHOLD = ("french", "english")  # the languages the ladder serves, in display order; set_household() replaces it
-LADDER_LANGUAGES = {"french", "english"}  # the only languages the ladders and the estimates know
+HOUSEHOLD = ("french", "english")  # the ladder's languages, dub languages first (set_ladder)
 
 
-def set_household(codes: list[str]) -> tuple[str, ...]:
-    """The household from Jellyboost's Languages endpoint ('fr', 'en'...), in its order. An empty list keeps the
-    current one. Returns the languages the ladders don't model (they still count for covers() and lost())."""
-    global HOUSEHOLD
-    keys = tuple(dict.fromkeys(k for k in (lang_key(c) for c in codes) if k not in ("", "und")))
-    if keys:
-        HOUSEHOLD = keys
-    return tuple(k for k in HOUSEHOLD if k not in LADDER_LANGUAGES)
+def beyond_ladder(codes: list[str]) -> tuple[str, ...]:
+    """Languages of Jellyboost's household ('fr', 'en'...) the ladder does not rank: for a warning only, the
+    dashboard's lists decide."""
+    return tuple(k for k in dict.fromkeys(lang_key(c) for c in codes) if k not in ("", "und") and k not in HOUSEHOLD)
 
 
 def covers(streams: Streams, original_language: str | None) -> list[str]:
@@ -259,80 +342,46 @@ def lost(current: Streams, candidate: Streams, original_language: str | None) ->
     return [x for x in covers(current, original_language) if x not in keep]
 
 
-# Custom format names deploy.sh creates (must match).
-CF_MULTI = "Multi"
-CF_VO = "VO"
-CF_VF_ORIGINAL = "VF Original"
-CF_EN_SUBS = "English Subs"
-CF_FR_SUBS = "French Subs"
-CF_STREAMING = "Streaming WEB"
-
-
-def promise(custom_formats: list[str], original_language: str | None) -> int:
-    """Tier a release title promises, from the custom formats the app matched on it."""
-    cf = set(custom_formats)
-    ladder = ladder_of(original_language)
-    fr_sub = CF_FR_SUBS in cf
-    if ladder == "french":
-        fr_audio = bool(cf & {CF_VO, CF_VF_ORIGINAL, CF_MULTI})
-        en = bool(cf & {CF_EN_SUBS, CF_STREAMING})
-        return rank("french", fr_audio, fr_audio, en, fr_sub)
-    original = bool(cf & {CF_VO, CF_MULTI})
-    # English subs are required on this ladder and rarely in titles: assumed
-    return rank("standard", original, CF_MULTI in cf, True, fr_sub)
-
-
 def label(tier: int | None) -> str:
     if tier is None:
         return "unknown"
     return "below floor" if tier >= FLOOR else f"T{tier}"
 
 
-# ---- dub availability: when no French dub exists, the ladder shifts up
+# ---- dub availability: when no dub exists in a dub language, its wants are out of reach
 DUB_YES, DUB_NONE, DUB_UNKNOWN = "yes", "none", "unknown"
-MIN_EVIDENCE = 3  # matched releases needed before "no MULTi among them" means "no dub"
-_UNMATCHED = re.compile(r"unable to match|unknown (movie|series|episode)|wrong (movie|series)", re.IGNORECASE)
 
 
-_EN_DUB = re.compile(r"\b(dubbed|eng(lish)?[ ._-]?dub(bed)?|dual[ ._-]?audio|multi[ ._-]?audio)\b", re.IGNORECASE)
+def dub_state(title: dict, lang: str) -> str:
+    """Whether a dub in `lang` exists for a title: an administrator's mark ('none' | 'exists') wins over what the
+    searches saw ('yes' | 'none'). titles.dubs: {language: {"mark": ..., "seen": ...}}."""
+    d = (title.get("dubs") or {}).get(lang) or {}
+    if d.get("mark") in ("none", "exists"):
+        return DUB_NONE if d["mark"] == "none" else DUB_YES
+    return d.get("seen") or DUB_UNKNOWN
 
 
-def _verdict(hits: int, matched: int) -> str:
-    if hits:
-        return DUB_YES
-    return DUB_NONE if matched >= MIN_EVIDENCE else DUB_UNKNOWN
-
-
-def dub_evidence(releases: list[dict], original_language: str | None = None) -> dict:
-    """From an indexer search of one item: does a French dub exist, and (original not
-    English) an English dub? Only releases the app matched to the item count;
-    rejections (size, seeders, quality...) do not matter: the question is whether
-    a dub exists at all."""
-    matched = [r for r in releases if not any(_UNMATCHED.search(x) for x in (r.get("rejections") or []))]
-    multi = sum(1 for r in matched if CF_MULTI in {c.get("name") for c in r.get("customFormats") or []})
-    out = {"fr": _verdict(multi, len(matched)), "releases": len(matched), "multi": multi, "en": None}
-    if lang_key(original_language) not in ("english", "french", "und", ""):
-        out["en"] = _verdict(sum(1 for r in matched if _EN_DUB.search(r.get("title") or "")), len(matched))
+def dubs_json(title: dict) -> list[dict]:
+    """For the API: each dub language a title can lack (not its original language), in ladder order."""
+    orig = lang_key(title.get("original_language"))
+    out = []
+    for lang in DUBS:
+        if lang == orig:
+            continue
+        d = (title.get("dubs") or {}).get(lang) or {}
+        out.append({"language": lang, "value": dub_state(title, lang), "mark": d.get("mark"), "seen": d.get("seen")})
     return out
 
 
-def french_dub(title: dict) -> str:
-    """Whether a French dub exists for a title (grab): what an administrator marked (titles.french_dub: 'none' or
-    'exists') wins over what the searches saw (titles.french_dub_seen: 'yes' or 'none')."""
-    mark = title.get("french_dub")
-    if mark in ("none", "exists"):
-        return DUB_NONE if mark == "none" else DUB_YES
-    return title.get("french_dub_seen") or DUB_UNKNOWN
-
-
-def effective_of(tier: int | None, title: dict) -> int | None:
-    """The tier relative to what exists for this title (see effective)."""
-    return effective(tier, ladder_of(title.get("original_language")), french_dub(title))
-
-
-def effective(tier: int | None, ladder: str, dub: str | None) -> int | None:
-    """Tier relative to what exists: without any French dub, the two French-audio
-    tiers are out of reach, so T3/T4/T5 count as T1/T2/T3 (standard ladder)."""
-    if tier is None or ladder != "standard" or dub != DUB_NONE or tier not in (3, 4, LAST):
+def effective_of(tier: int | None, title: dict, ladder: Ladder | None = None) -> int | None:
+    """The tier relative to what exists for this title: the wants for audio in a dub language that has no dub count
+    as met (default ladder: without a French dub, T3/T4 count as T1/T2). LAST and FLOOR stay."""
+    lad = ladder or current_ladder()
+    if tier is None or not 1 <= tier < lad.last:
         return tier
-    return tier - 2
+    wants = wants_of(title.get("original_language"), lad)
+    missing = tier - 1
+    for i, (kind, lang) in enumerate(wants):
+        if kind == "audio" and dub_state(title, lang) == DUB_NONE:
+            missing &= ~(1 << (len(wants) - 1 - i))
+    return 1 + missing
