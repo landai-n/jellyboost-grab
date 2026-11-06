@@ -196,3 +196,28 @@ class Pure(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Serve(unittest.TestCase):
+    def test_a_job_is_run_and_answered(self):
+        from arr_align import serve
+        with tempfile.TemporaryDirectory() as jobs:
+            serve._write(os.path.join(jobs, "a.job.json"), {"args": ["version"]})
+            serve._write(os.path.join(jobs, "b.job.json"), {"args": ["dub-check", "--kept", "/nope.mkv", "--dub", "/nope2.mkv"]})
+            serve.serve(jobs, forever=False)
+            with open(os.path.join(jobs, "a.result.json")) as f:
+                a = __import__("json").load(f)
+            with open(os.path.join(jobs, "b.result.json")) as f:
+                b = __import__("json").load(f)
+            self.assertEqual((a["exit"], a["result"]["version"]), (0, __import__("arr_align").VERSION))
+            self.assertEqual((b["exit"], b["result"]["ok"]), (2, False))  # missing files: could not run
+            self.assertTrue(os.path.exists(os.path.join(jobs, "worker.json")))
+            self.assertEqual([n for n in os.listdir(jobs) if n.endswith((".job.json", ".running"))], [])
+
+    def test_a_job_left_running_is_answered_with_an_error(self):
+        from arr_align import serve
+        with tempfile.TemporaryDirectory() as jobs:
+            open(os.path.join(jobs, "c.running"), "w").write('{"args": ["version"]}')
+            serve.serve(jobs, forever=False)
+            with open(os.path.join(jobs, "c.result.json")) as f:
+                self.assertIn("restarted", __import__("json").load(f)["result"]["error"])

@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import signal
 import sys
 import threading
@@ -53,7 +54,9 @@ class Parts:
 
 def build(conf: config.Conf) -> Parts:
     # imported here so `--help` and the API tests don't need the other modules
+    from .align import AlignJobs
     from .downloads import Downloads
+    from .dubbing import Dubber
     from .importer import Importer
     from .jellyboost import Jellyboost, Link, TmdbKey
     from .library import Library
@@ -87,7 +90,9 @@ def build(conf: config.Conf) -> Parts:
     downloads.enabled = bool(password)
     importer = Importer(conf, store, library, jellyboost)
     searcher = Searcher(conf, store, prowlarr, nfo, downloads)
-    scheduler = Scheduler(conf, store, searcher, downloads, importer, library, tmdb=tmdb)
+    jobs = AlignJobs(os.path.join(conf.combine_dir, "jobs"))
+    dubber = Dubber(conf, store, jobs, importer, library, searcher)
+    scheduler = Scheduler(conf, store, searcher, downloads, importer, library, tmdb=tmdb, dubber=dubber)
     return Parts(conf, store, jellyboost, Link(jellyboost), degraded, prowlarr, deluge, library, downloads, importer,
                  searcher, scheduler, settings)
 

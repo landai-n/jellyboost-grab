@@ -5,6 +5,7 @@ pick and an ordered queue of fallbacks). `grab()` starts the next untried candid
 stored search, so a rejected or stalled download leads to the next one without searching again."""
 from __future__ import annotations
 
+import json
 import logging
 from datetime import datetime, timedelta, timezone
 
@@ -227,6 +228,13 @@ class Searcher:
                 p = combine.plan(whole[0], whole, target.original_language)
                 if p and p["likelyTier"] < cur_tier:
                     out["plan"] = p
+                if current and not season_search:
+                    # no better release alone: a dub for the file we have (carried out when Conf.combine_dubs)
+                    priv = lambda c: self.conf.private(c.raw.get("indexer"))  # noqa: E731
+                    donors = [c for c in whole if not (priv(c) and (c.release.pack or not c.estimate.grounded))]
+                    dp = combine.dub_plan(current, donors, target.original_language, priv)
+                    if dp:
+                        out["dubPlan"] = dp
                 return out
 
         pack_ids: list[int] = []
@@ -332,6 +340,33 @@ class Searcher:
         return out
 
     # ---- starting
+    def grab_donor(self, search_id: int, episode_ids: list[int]) -> dict | None:
+        """Start the next untried donor of a stored search's dub plan (one file: the item's). Returns {downloadId,
+        language}, or None when none is left (or a dry run)."""
+        s = self.store.get("searches", search_id)
+        if s is None:
+            raise LookupError(f"no search {search_id}")
+        d = s["decision"] or {}
+        plan = d.get("dubPlan") or {}
+        title = self.store.get("titles", s["title_id"])
+        tried = plan.setdefault("tried", [])
+        for donor in plan.get("donors") or []:
+            if donor["key"] in tried:
+                continue
+            tried.append(donor["key"])
+            self.store.update("searches", search_id, {"decision": d})
+            try:
+                did = self.downloads.start(title, episode_ids, _rebuild(donor), "donor", search_id)
+            except Exception as e:  # noqa: BLE001
+                if is_dry_run(e):
+                    return None
+                log.warning("start donor %s: %s", donor.get("title"), e)
+                continue
+            self.store.kv_put(f"dub:{did}", json.dumps({"language": donor["language"], "fileId": plan.get("currentFileId"),
+                                                         "reachesTier": donor["reachesTier"]}))
+            return {"downloadId": did, "language": donor["language"]}
+        return None
+
     def grab(self, search_id: int) -> dict | None:
         """Start the next untried candidate of a stored search. Returns {downloadId, episodeIds}, or
         None: nothing to start (queue used up or `max_attempts` tried: outcome 'exhausted'), or a dry

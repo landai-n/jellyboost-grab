@@ -27,6 +27,10 @@ SETTINGS = [
     Setting("auto_upgrade", "autoUpgrade", "upgrades", "Upgrade files automatically",
             "Off: a file in the library is replaced by a better release only when asked (Find a better version). "
             "On: every file below tier 1 is searched again on its own."),
+    Setting("combine_dubs", "combineDubs", "upgrades", "Add missing dubs",
+            "When a better version is asked for and no single release is better, download a release that has the "
+            "missing audio (the original or French), line its audio up with the file and add it as a track. The merged "
+            "file replaces the old one only if it checks out; the old one stays in the undo folder."),
     Setting("private_indexers", "privateIndexers", "private", "Private trackers",
             "Prowlarr indexers with a ratio to keep, comma-separated. At equal quality a public release wins; an upgrade "
             "takes only a checked single release from them, never a season pack."),

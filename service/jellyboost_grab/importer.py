@@ -360,6 +360,39 @@ class Importer:
                          tier=tier, label=tiers.label(tier), replaced=current["id"] if current else None)
         return final
 
+    def swap_in(self, row, title, ep, current, merged: str, streams, tier: int, m: dict) -> int:
+        """A merged file (dubbing.py: the current file plus a track) replaces the current one at the same name (.mkv).
+        The old file and its subtitle files go to undo as usual; the subtitle files are copied back next to the new
+        one. Returns the new file id."""
+        with self._lock:
+            folder = os.path.dirname(current["path"])
+            stem = os.path.splitext(os.path.basename(current["path"]))[0]
+            final = os.path.join(folder, stem + ".mkv")
+            self._check_space(folder, os.path.getsize(merged))
+            if os.path.exists(final) and final != current["path"]:
+                raise ImportFailed(f"{final} already exists")
+            tmp = os.path.join(folder, f".{stem}.mkv.jbg-tmp")
+            try:
+                shutil.copyfile(merged, tmp)
+            except OSError:
+                _rm(tmp)
+                raise
+            side = self._sidecars_on_disk(current["path"])
+            self._to_undo(current)
+            udir = os.path.join(self.conf.undo_dir, str(current["id"]))
+            for p in side:
+                shutil.copyfile(os.path.join(udir, os.path.basename(p)), p)
+            os.replace(tmp, final)
+            st = os.stat(final)
+            eid = ep["id"] if ep else None
+            file_id = self.store.insert("files", {
+                "title_id": title["id"], "episode_id": eid, "path": final, "size": st.st_size, "mtime": st.st_mtime,
+                "scene_name": current.get("scene_name") or stem, "streams": streams.to_dict(), "tier": tier,
+                "covers": tiers.covers(streams, title.get("original_language")), "duration": m.get("duration"),
+                "measured_at": now(), "origin": "combined", "download_id": row["id"], "state": "current"})
+            self._refresh([folder])
+            return file_id
+
     def _check_space(self, dest_dir: str, size: int) -> None:
         probe = dest_dir
         while not os.path.exists(probe) and os.path.dirname(probe) != probe:

@@ -12,6 +12,7 @@ import threading
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
+from .dubbing import item_keys
 from .release import parse
 from .search import aired, parse_time, utcnow
 from .store import MOVIE
@@ -41,9 +42,12 @@ class Item:
 
 
 class Scheduler:
-    def __init__(self, conf, store, searcher, downloads, importer, library, tmdb=None, clock=None):
+    def __init__(self, conf, store, searcher, downloads, importer, library, tmdb=None, clock=None, dubber=None):
         self.conf, self.store, self.searcher = conf, store, searcher
         self.downloads, self.importer, self.library, self.tmdb = downloads, importer, library, tmdb
+        self.dubber = dubber
+        if dubber is not None:
+            dubber.on_done = self._dub_done
         self._clock = clock or utcnow
         self._lock = threading.Lock()
         self._last_sync = self._last_purge = self._clock()  # __main__ runs the first sync itself
@@ -64,6 +68,8 @@ class Scheduler:
             self._step("poll", self.downloads.poll)
             self._step("watchdog", self.downloads.watch)
             self._step("import", lambda: self._import_completed(done))
+            if self.dubber is not None:
+                self._step("dubs", self.dubber.step)
             self._step("retry", lambda: self._retry_dead(done))
             self._step("due", lambda: self._start_due(done))
             self._step("housekeeping", self._housekeeping)
@@ -79,7 +85,8 @@ class Scheduler:
 
     # ---- imports
     def _import_completed(self, done: dict) -> None:
-        for d in self.store.q("SELECT id, title_id, episode_ids FROM downloads WHERE state='completed' ORDER BY id"):
+        for d in self.store.q("SELECT id, title_id, episode_ids FROM downloads WHERE state='completed'"
+                              " AND purpose != 'donor' ORDER BY id"):  # a donor goes to the dubber
             try:
                 self.importer.run(d["id"])
             except Exception as e:  # noqa: BLE001
@@ -143,6 +150,20 @@ class Scheduler:
         row = self.store.one("SELECT upgrade_at FROM schedule WHERE title_id=? AND season=? AND episode=?",
                              (title_id, season, episode))
         return bool(row and row["upgrade_at"])
+
+    def _start_dub(self, s: dict, it: Item) -> bool:
+        """No better release alone: a donor of the missing audio, when dubs are on and the search found one."""
+        if not (self.conf.combine_dubs and self.dubber is not None and (s.get("decision") or {}).get("dubPlan")):
+            return False
+        got = self.searcher.grab_donor(s["id"], [it.episode_id] if it.episode_id else [])
+        if not got:
+            return False
+        self._started([(it.title_id, it.season, it.episode, it.episode_id)], "dub")
+        return True
+
+    def _dub_done(self, title_id: int, episode_ids: list[int]) -> None:
+        for key in item_keys(self.store, title_id, episode_ids):
+            self.upgrade_done(*key)
 
     def upgrade_done(self, title_id: int, season: int, episode: int) -> None:
         self.store.x("UPDATE schedule SET upgrade_at=NULL WHERE title_id=? AND season=? AND episode=?",
@@ -259,6 +280,9 @@ class Scheduler:
                 self._started(covered, "downloading")
                 return
             outcome = self.store.get("searches", s["id"])["outcome"]  # dry-run or exhausted
+        if it.reason == "upgrade" and outcome == "nothing-better" and self._start_dub(s, it):
+            done["started"] += 1
+            return  # the upgrade asked for goes on with the dub
         if it.reason == "upgrade":
             self.upgrade_done(*it.key)  # asked once, searched once
         if outcome == "nothing-better":

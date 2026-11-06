@@ -212,7 +212,7 @@ No step depends on Sonarr or Radarr.
    - Jellyboost (Discover, Archive, Releases) switches to jellyboost-grab's API.
    - Sonarr, Radarr, Jellyseerr and arr-releases stop. Their containers and configs are kept for a month, for rollback only.
    - Anything the arrs wanted but never found is not carried over. The cut-over prints that list so it can be requested again in Discover.
-4. **Combining**, switched on once the subtitle and dub checks pass their measurements on our films. Until then, plans are recorded but not carried out.
+4. **Combining**, switched on once the subtitle and dub checks pass their measurements on our films. Until then, plans are recorded but not carried out. Dubs passed (2026-11-05) and are carried out since 1.5.0 when "Add missing dubs" is on, for an asked upgrade with no better release; subtitles still fail and stay in plans.
 5. **Watching while downloading:** the Deluge plugin, `/stream`, the `.strm` placeholders and moving the watch state in Jellyboost.
 
 ## Risks

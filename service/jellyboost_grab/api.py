@@ -18,6 +18,7 @@ from urllib.parse import parse_qs, urlsplit
 from . import __version__, tiers
 
 from . import store as st
+from .align import AlignJobs
 from .config import Conf
 from .settings import Settings
 
@@ -372,7 +373,8 @@ class Api:
                 "files": s.one("SELECT COUNT(*) n FROM files WHERE state='current'")["n"],
                 "downloadsActive": s.one(f"SELECT COUNT(*) n FROM downloads WHERE state IN "
                                          f"({','.join('?' * len(ACTIVE))})", ACTIVE)["n"],
-                "dryRun": self.conf.dry_run, "degraded": self.degraded, "version": __version__}
+                "dryRun": self.conf.dry_run, "degraded": self.degraded, "version": __version__,
+                "align": AlignJobs(os.path.join(self.conf.combine_dir, "jobs")).worker()}
 
     def titles(self, q, b) -> list[dict]:
         where, args = [], []

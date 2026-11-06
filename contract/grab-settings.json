@@ -35,6 +35,19 @@
           "unit": null
         },
         {
+          "key": "combineDubs",
+          "group": "upgrades",
+          "type": "bool",
+          "value": false,
+          "default": false,
+          "overridden": false,
+          "label": "Add missing dubs",
+          "help": "When a better version is asked for and no single release is better, download a release that has the missing audio (the original or French), line its audio up with the file and add it as a track. The merged file replaces the old one only if it checks out; the old one stays in the undo folder.",
+          "min": null,
+          "max": null,
+          "unit": null
+        },
+        {
           "key": "privateIndexers",
           "group": "private",
           "type": "text",

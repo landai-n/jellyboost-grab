@@ -16,6 +16,13 @@ _ALIASES = {
     "ger": {"ger", "deu", "de", "german"},
     "ita": {"ita", "it", "italian"},
     "chi": {"chi", "zho", "zh", "chinese", "cmn", "yue"},
+    # the other languages of jellyboost-grab's tiers.LANG_CODES, so grab can name them
+    "por": {"por", "pt", "portuguese"}, "dut": {"dut", "nld", "nl", "dutch"}, "rus": {"rus", "ru", "russian"},
+    "hin": {"hin", "hi", "hindi"}, "tel": {"tel", "te", "telugu"}, "tam": {"tam", "ta", "tamil"},
+    "ben": {"ben", "bn", "bengali"}, "swe": {"swe", "sv", "swedish"}, "dan": {"dan", "da", "danish"},
+    "nor": {"nor", "nob", "nno", "no", "nb", "norwegian"}, "fin": {"fin", "fi", "finnish"},
+    "pol": {"pol", "pl", "polish"}, "tur": {"tur", "tr", "turkish"}, "ara": {"ara", "ar", "arabic"},
+    "heb": {"heb", "he", "hebrew"}, "rum": {"rum", "ron", "ro", "romanian"}, "tha": {"tha", "th", "thai"},
 }
 TEXT_SUBS = {"subrip", "srt", "ass", "ssa", "mov_text", "webvtt", "text"}
 

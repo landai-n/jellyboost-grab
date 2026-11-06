@@ -16,7 +16,8 @@
       "downloadsActive": 1,
       "dryRun": false,
       "degraded": [],
-      "version": "1.4.0"
+      "version": "1.4.1",
+      "align": null
     }
   }
 }

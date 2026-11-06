@@ -13,6 +13,7 @@ file, unreadable media). arr-releases runs it with `docker run --rm` on the file
   arr-align harness     ...                                    (see harness.py)
   arr-align synth --out DIR                                    (synthetic test media)
   arr-align thresholds                                         (print the thresholds in use)
+  arr-align serve --jobs DIR                                   (jellyboost-grab's worker: see serve.py)
 Options: --thresholds FILE (JSON overrides)
 """
 from __future__ import annotations
@@ -21,7 +22,7 @@ import argparse
 import json
 import sys
 
-from . import VERSION, dub, harness, media, subs, synth, thresholds
+from . import VERSION, dub, harness, media, serve, subs, synth, thresholds
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -64,9 +65,15 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--duration", type=float, default=420.0)
     s.add_argument("--seed", type=int, default=1)
     harness.add_args(sp.add_parser("harness"))
+    s = sp.add_parser("serve")
+    s.add_argument("--jobs", required=True)
+    s.add_argument("--poll", type=float, default=5.0)
     sp.add_parser("thresholds")
     sp.add_parser("version")
     a = p.parse_args(argv)
+    if a.cmd == "serve":
+        serve.serve(a.jobs, a.poll)
+        return 0
     T = thresholds.load(a.thresholds)
     try:
         if a.cmd == "subs-align":

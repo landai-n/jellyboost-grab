@@ -54,7 +54,7 @@ def ensure_dirs(conf) -> bool:
     """The downloads folder and its probe/ and nfo/ subfolders, which this service creates.
     False when they can't be created (no downloads mount, as on staging)."""
     try:
-        for sub in ("", "probe", "nfo"):
+        for sub in ("", "probe", "nfo", "combine", "combine/jobs"):
             os.makedirs(os.path.join(conf.downloads_local, sub) if sub else conf.downloads_local, exist_ok=True)
     except OSError as e:
         log.warning("cannot create the downloads folder %s: %s", conf.downloads_local, e)

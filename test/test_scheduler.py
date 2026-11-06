@@ -1,5 +1,6 @@
 import os
 import sys
+import json
 import unittest
 from datetime import datetime, timedelta, timezone
 
@@ -321,6 +322,31 @@ class Tick(Base):
         self.sched.stop(tid, season=1, downloads=False)
         self.assertEqual([i.episode_id for i in self.sched._eligible()], [e2])
         self.assertEqual(self.store.get("titles", tid)["wanted"], 1)
+
+    def test_an_asked_upgrade_with_nothing_better_starts_a_dub_donor(self):
+        self.build([result("Movie.2000.MULTi.1080p.BluRay.x264-GRP")], combine_dubs=True)
+        self.sched.dubber = type("D", (), {"step": lambda s: None})()
+        tid = self.movie()
+        self.store.insert("files", {"title_id": tid, "episode_id": None, "path": "/lib/m.mkv", "tier": 3, "state": "current",
+                                    "scene_name": "Movie.2000.1080p.BluRay.x264-OLD", "origin": "library",
+                                    "streams": {"audio": ["english"], "subs": ["english", "french"]}})
+        self.sched.ask_upgrade(tid)
+        self.assertEqual(self.sched.tick()["started"], 1)
+        d = self.store.one("SELECT * FROM downloads")
+        self.assertEqual((d["purpose"], d["episode_ids"]), ("donor", []))
+        self.assertIsNotNone(self.schedule(tid)["upgrade_at"])  # the request goes on with the dub
+        self.assertEqual(json.loads(self.store.kv_get(f"dub:{d['id']}"))["language"], "french")
+
+    def test_no_dub_unless_dubs_are_on(self):
+        self.build([result("Movie.2000.MULTi.1080p.BluRay.x264-GRP")])
+        self.sched.dubber = type("D", (), {"step": lambda s: None})()
+        tid = self.movie()
+        self.store.insert("files", {"title_id": tid, "episode_id": None, "path": "/lib/m.mkv", "tier": 3, "state": "current",
+                                    "scene_name": "x", "origin": "library",
+                                    "streams": {"audio": ["english"], "subs": ["english", "french"]}})
+        self.sched.ask_upgrade(tid)
+        self.assertEqual(self.sched.tick()["started"], 0)
+        self.assertIsNone(self.schedule(tid)["upgrade_at"])
 
     def test_dry_run_backs_off(self):
         self.build([self.movie_result()])

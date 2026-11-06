@@ -35,6 +35,8 @@ Settings are `JBG_*` environment variables (all in `service/jellyboost_grab/conf
 | `JBG_TMDB_KEY` | empty | Optional override. Normally the key comes from Jellyboost (`GET /Jellyboost/Services/Tmdb`), is cached, and is fetched again daily or when TMDB answers 401. |
 | `JBG_DRY_RUN` | `0` | `1`: search, plan, download nothing. |
 | `JBG_AUTO_UPGRADE` ★ | `0` | `1`: every file below tier 1 is searched again on its own. Off, a file is replaced only after "Find a better version". |
+| `JBG_COMBINE_DUBS` ★ | `0` | `1`: when a better version is asked for and no release is better alone, add the missing audio from another release (the align worker lines it up and checks it). |
+| `JBG_COMBINE_DIR` | `/downloads/jellyboost-grab/combine` | Merged files and the align worker's `jobs/` folder; the worker mounts the library and the downloads at grab's paths. |
 | `JBG_PRIVATE_INDEXERS` ★ | `PrivateTracker` | Prowlarr indexers of private trackers (comma-separated). At equal quality a public release wins there; an upgrade takes only a checked single release from them (NFO, probe or the group's record; no season pack). |
 | `JBG_PRIVATE_SEED_RATIO` / `JBG_PRIVATE_SEED_HOURS` ★ | `1.0` / `72` | The minimum: a private download is never removed before it reaches either. After that it keeps seeding until Deluge's queue stops it (more than Deluge's `max_active_seeding` torrents) or Deluge pauses it. |
 | `JBG_SEED_MIN_FREE_GB` ★ | `50` | Below this free on the downloads disk, the oldest seeds past their minimum are removed. |
@@ -57,6 +59,8 @@ docker build -t jellyboost-grab .
 docker build -t jellyboost-align align
 docker run --rm --entrypoint python3 jellyboost-align -m unittest discover -s /opt/arr-align/test   # align's tests need its image
 ```
+
+The align worker runs as `jellyboost-align serve --jobs /downloads/jellyboost-grab/combine/jobs`, with no network, the library and the downloads mounted at grab's paths (`/media`, `/downloads/jellyboost-grab`) and the same user. `/health` shows its heartbeat (`align`).
 
 Tests use fakes and need no network. Modules import only each other: `tiers.py` and `deluge.py` are copies from arr-releases (2026-11-05), and nothing imports `arr_releases`.
 
