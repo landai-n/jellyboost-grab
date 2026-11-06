@@ -2,6 +2,7 @@
 temporary name, move the replaced file to undo, ask Jellyboost to scan the folders."""
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
@@ -10,7 +11,7 @@ import threading
 from datetime import datetime, timedelta, timezone
 from typing import Callable
 
-from . import tiers
+from . import combine, tiers
 
 from . import downloads as dl
 from .config import Conf
@@ -157,7 +158,7 @@ class Importer:
             self._refresh(dirs)
             return {"state": "imported", "imported": len(imported), "rejected": len(measured) - len(imported)}
         reason = next((m.get("reason") for m in measured if m.get("reason")), "nothing to import")
-        self.store.update("downloads", row["id"], {"state": "rejected", "error": reason, "finished_at": now()})
+        donor = self._as_donor(row, title, ready)
         first = next((m["streams"] for m in measured if m.get("streams")), None)
         rel = row.get("release") or {}
         for key in dl.block_keys(row):
@@ -165,7 +166,28 @@ class Importer:
         self._bump(row, blocklisted=1)
         self.store.event("rejected", title["id"], measured[0]["episodeId"] if measured else None, row["id"],
                          reason=reason, streams=first)
+        if donor:
+            # not better as a whole, but it carries audio the file lacks: the dubber takes that track (dubbing.py)
+            self.store.update("downloads", row["id"], {"state": "completed", "purpose": "donor", "error": None})
+            self.store.kv_put(f"dub:{row['id']}", json.dumps(donor))
+            self.store.event("donor", title["id"], measured[0]["episodeId"], row["id"], **donor)
+            log.info("%s: rejected as an upgrade, kept as a donor of %s audio", title.get("name"), donor["language"])
+            return {"state": "completed", "donor": donor}
+        self.store.update("downloads", row["id"], {"state": "rejected", "error": reason, "finished_at": now()})
         return {"state": "rejected", "reason": reason}
+
+    def _as_donor(self, row: dict, title: dict, ready: list[tuple]) -> dict | None:
+        """A rejected upgrade of one file that has an audio language the current file lacks, whose addition would lower
+        its tier: {language, fileId, reachesTier} when dubs are on, else None."""
+        if not self.conf.combine_dubs or row.get("purpose") != "upgrade" or len(ready) != 1:
+            return None
+        _entry, _ep, _v, _side, _m, streams, _tier, current, _reason, hard = ready[0]
+        if hard or not current:
+            return None  # a wrong length or no video: not the same film
+        for lang, reaches in combine.useful_audio(current, title.get("original_language")):
+            if lang in streams.audio:
+                return {"language": lang, "fileId": current["id"], "reachesTier": reaches}
+        return None
 
     def _follows_season(self, row: dict, title: dict, ep: dict | None, current: dict | None, streams, tier: int) -> bool:
         """An episode of the season's target release (set when an upgrade moved the season) as good as the current

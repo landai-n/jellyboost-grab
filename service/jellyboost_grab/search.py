@@ -228,13 +228,7 @@ class Searcher:
                 p = combine.plan(whole[0], whole, target.original_language)
                 if p and p["likelyTier"] < cur_tier:
                     out["plan"] = p
-                if current and not season_search:
-                    # no better release alone: a dub for the file we have (carried out when Conf.combine_dubs)
-                    priv = lambda c: self.conf.private(c.raw.get("indexer"))  # noqa: E731
-                    donors = [c for c in whole if not (priv(c) and (c.release.pack or not c.estimate.grounded))]
-                    dp = combine.dub_plan(current, donors, target.original_language, priv)
-                    if dp:
-                        out["dubPlan"] = dp
+                self._dub_plan(out, current, whole, target, season_search)
                 return out
 
         pack_ids: list[int] = []
@@ -264,12 +258,25 @@ class Searcher:
             why += f"; season pack covering {len(queue[0]['episodeIds'])} missing episodes"
         out.update(outcome="picked", candidates=[c.to_dict() for c in ranked[:TOP]], queue=queue,
                    pick={**pick.to_dict(), "key": pick.key, "episodeIds": queue[0]["episodeIds"]}, why=why, tried=[])
+        # the pick may still disappoint once measured: the dub for the file we have stays ready
+        self._dub_plan(out, current, whole, target, season_search)
         p = combine.plan(pick, whole, target.original_language)
         if p:
             out["plan"] = p
             log.info("plan for %s: %s + %s, %s (recorded only)", title.get("name"), pick.raw.get("title"),
                      " + ".join(d["title"] or "?" for d in p["donors"]), p["likelyLabel"])
         return out
+
+    def _dub_plan(self, out: dict, current: dict | None, whole: list[Candidate], target: Target, season_search: bool) -> None:
+        """A dub for the file we have (carried out when Conf.combine_dubs): when no release is better alone, or when
+        the pick turns out no better once measured."""
+        if not current or season_search:
+            return
+        priv = lambda c: self.conf.private(c.raw.get("indexer"))  # noqa: E731
+        donors = [c for c in whole if not (priv(c) and (c.release.pack or not c.estimate.grounded))]
+        dp = combine.dub_plan(current, donors, target.original_language, priv)
+        if dp:
+            out["dubPlan"] = dp
 
     # ---- reads
     def _read_torrents(self, ranked: list[Candidate], bytes_by_key: dict[str, bytes]) -> None:
@@ -350,8 +357,10 @@ class Searcher:
         plan = d.get("dubPlan") or {}
         title = self.store.get("titles", s["title_id"])
         tried = plan.setdefault("tried", [])
+        blocked = {b.lower() for b in self.store.blocked(s["title_id"])}
         for donor in plan.get("donors") or []:
-            if donor["key"] in tried:
+            keys = {donor["key"].lower(), norm(donor.get("title"))} - {""}
+            if donor["key"] in tried or keys & blocked:  # a donor that failed, or the pick rejected meanwhile
                 continue
             tried.append(donor["key"])
             self.store.update("searches", search_id, {"decision": d})

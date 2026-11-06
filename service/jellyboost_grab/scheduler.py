@@ -130,6 +130,9 @@ class Scheduler:
                 self._started(self._items_of({"title_id": d["title_id"], "episode_ids": got["episodeIds"]}), "downloading")
             else:
                 s = self.store.get("searches", d["search_id"])
+                if s and len(items) == 1 and d["purpose"] == "upgrade" and self._start_dub(s, Item(*items[0], "upgrade")):
+                    done["retried"] += 1  # no release better alone after all: the dub for the file we have
+                    continue
                 self._backoff(items, s["outcome"] if s else "exhausted")
                 for tid, season, episode, _ep in items:
                     self.upgrade_done(tid, season, episode)  # no candidate left: the upgrade asked for is over

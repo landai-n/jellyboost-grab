@@ -337,6 +337,28 @@ class Tick(Base):
         self.assertIsNotNone(self.schedule(tid)["upgrade_at"])  # the request goes on with the dub
         self.assertEqual(json.loads(self.store.kv_get(f"dub:{d['id']}"))["language"], "french")
 
+    def test_a_rejected_upgrade_with_no_candidate_left_falls_back_to_the_dub(self):
+        self.build([], combine_dubs=True)
+        self.sched.dubber = type("D", (), {"step": lambda s: None})()
+        tid = self.movie()
+        fid = self.store.insert("files", {"title_id": tid, "episode_id": None, "path": "/lib/m.mkv", "tier": 3,
+                                          "state": "current", "scene_name": "x", "origin": "library",
+                                          "streams": {"audio": ["english"], "subs": ["english", "french"]}})
+        self.sched.ask_upgrade(tid)
+        raw = result("Movie.2000.MULTi.1080p.WEB-DON")
+        donor = {"key": raw["infoHash"], "title": raw["title"], "language": "french", "reachesTier": 1, "raw": raw,
+                 "files": None, "estimate": {"p": {}, "expectedTier": 3, "likelyTier": 3, "pAll": 0.1, "source": "title"}}
+        sid = self.store.insert("searches", {"title_id": tid, "at": "2026-11-05T12:00:00+00:00", "outcome": "exhausted",
+                                             "decision": {"queue": [], "tried": [], "purpose": "upgrade",
+                                                          "dubPlan": {"currentFileId": fid, "donors": [donor], "tried": []}}})
+        self.store.insert("downloads", {"title_id": tid, "episode_ids": [], "purpose": "upgrade", "search_id": sid,
+                                        "release": {"title": "Pick"}, "state": "rejected", "error": "not better",
+                                        "added_at": self.clock.t.isoformat()})
+        self.assertEqual(self.sched.tick()["retried"], 1)
+        d = self.store.one("SELECT * FROM downloads WHERE purpose='donor'")
+        self.assertEqual(json.loads(self.store.kv_get(f"dub:{d['id']}"))["fileId"], fid)
+        self.assertIsNotNone(self.schedule(tid)["upgrade_at"])
+
     def test_no_dub_unless_dubs_are_on(self):
         self.build([result("Movie.2000.MULTi.1080p.BluRay.x264-GRP")])
         self.sched.dubber = type("D", (), {"step": lambda s: None})()

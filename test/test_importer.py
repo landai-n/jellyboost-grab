@@ -405,3 +405,29 @@ class Undo(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Donor(Base):
+    def test_a_rejected_upgrade_with_the_missing_audio_becomes_the_donor(self):
+        # the file: Swedish audio, English and French subtitles (T3); the release: Swedish and French audio but French
+        # subtitles only, below the floor as a whole, yet its French audio is what the file lacks
+        self.conf.combine_dubs = True
+        cur = self.add_current(self.movie, None, os.path.join(self.lib, "movies/Movie (2020)/old.mkv"),
+                               {"audio": ["swedish"], "subs": ["english", "french"]})
+        did = self.download(self.movie, [], [(f"{TITLE}.mkv", "video")])
+        self.store.update("downloads", did, {"purpose": "upgrade"})
+        self.measures[f"{TITLE}.mkv"] = {"streams": {"audio": ["swedish", "french"], "subs": ["french"]}}
+        r = self.imp.run(did)
+        row = self.store.get("downloads", did)
+        self.assertEqual((r["state"], row["state"], row["purpose"]), ("completed", "completed", "donor"))
+        self.assertEqual(importer.json.loads(self.store.kv_get(f"dub:{did}")),
+                         {"language": "french", "fileId": cur, "reachesTier": 1})
+        self.assertTrue(self.store.blocked(self.movie["id"]))  # never picked again as an upgrade
+
+    def test_without_dubs_it_is_rejected(self):
+        self.add_current(self.movie, None, os.path.join(self.lib, "movies/Movie (2020)/old.mkv"),
+                         {"audio": ["swedish"], "subs": ["english", "french"]})
+        did = self.download(self.movie, [], [(f"{TITLE}.mkv", "video")])
+        self.store.update("downloads", did, {"purpose": "upgrade"})
+        self.measures[f"{TITLE}.mkv"] = {"streams": {"audio": ["swedish", "french"], "subs": ["french"]}}
+        self.assertEqual(self.imp.run(did)["state"], "rejected")

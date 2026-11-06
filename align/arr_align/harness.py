@@ -48,6 +48,7 @@ def add_args(s) -> None:
     s.add_argument("--merge", action="store_true", help="also merge accepted dubs and check the merged file "
                                                          "(writes a full copy of the film per case)")
     s.add_argument("--only", choices=["dubs", "subs"])
+    s.add_argument("--sub-modes", default="check,align", help="subtitle cases to run: check, align or both")
     s.add_argument("--no-ffsubsync", action="store_true", help="skip the audio-only subtitle cases")
     s.add_argument("--limit", type=int, default=0)
     s.add_argument("--seed", type=int, default=1)
@@ -180,6 +181,8 @@ def sub_cases(src: str, other: str | None, a, T: dict, work: str) -> list[dict]:
         if tl in oth:
             damaged["wrong"] = subs.parse_srt(oth[tl])
             plan += [("wrong", "check", False), ("wrong", "align", False)]
+    modes = set(a.sub_modes.split(","))
+    plan = [p for p in plan if p[1] in modes]
     out = []
     for name, mode, fixable in plan:
         cand = os.path.join(work, f"cand-{name}.srt")
@@ -193,13 +196,14 @@ def sub_cases(src: str, other: str | None, a, T: dict, work: str) -> list[dict]:
             alig = os.path.join(work, f"aligned-{name}-{method}.srt")
             try:
                 v = subs.subs_align(src, cand, alig, T, ref=r, lang=a.dub_lang, check_only=(mode == "check"),
-                                    no_ref=(r is None))
+                                    no_ref=(r is None), keep_unchecked=True)
             except media.MediaError as e:
                 out.append({**row, "accepted": False, "error": str(e)})
                 continue
             row.update(accepted=v["ok"], reason=v.get("reason"), seconds=round(time.time() - t0, 1))
             row["checks"] = _scores(v.get("checks") or {})  # the numbers behind the verdict, to tune the thresholds
-            if v["ok"] and name != "wrong":
+            if name != "wrong" and (v["ok"] or mode == "align") and (mode != "align" or os.path.exists(alig)):
+                # every result's error, accepted or not: the truth the thresholds are tuned against
                 got = subs.parse_srt(alig) if mode == "align" else damaged[name]
                 if len(got) == len(truth):
                     row["error_ms"] = round(float(np.median([abs(g["start"] - t["start"]) for g, t in zip(got, truth)])) * 1000, 1)

@@ -298,7 +298,8 @@ def run_ffsubsync(video: str, sub_srt: str, out: str, T: dict, stream: int | Non
 
 
 def subs_align(video: str, sub: str, out: str, T: dict, ref: str | None = None, lang: str | None = None,
-               audio_lang: str | None = None, check_only: bool = False, no_ref: bool = False) -> dict:
+               audio_lang: str | None = None, check_only: bool = False, no_ref: bool = False,
+               keep_unchecked: bool = False) -> dict:
     """Line `sub` up and check it; `out` is written only when every check holds."""
     work = tempfile.mkdtemp(prefix="arr-align-subs-")
     try:
@@ -337,6 +338,9 @@ def subs_align(video: str, sub: str, out: str, T: dict, ref: str | None = None, 
         res.update(checks=c, ok=c["ok"])
         if not c["ok"]:
             res["reason"] = c["reason"]
+            if out and keep_unchecked and aligned:  # the harness: the error of a rejected result too
+                write_srt(aligned, out)
+                res["out"] = out
         elif out:
             write_srt(aligned, out)
             res["out"] = out

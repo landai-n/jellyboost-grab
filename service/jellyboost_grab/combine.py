@@ -105,21 +105,31 @@ def _feature(lang: str, original_language: str | None) -> str:
     return "orig" if lang == tiers.lang_key(original_language) else AUDIO_FEATURE.get(lang, "")
 
 
+def useful_audio(current: dict, original_language: str | None) -> list[tuple[str, int]]:
+    """[(language, tier it reaches)]: the audio languages the file lacks whose addition lowers its tier, the original
+    first, then French, then English."""
+    cs = current.get("streams") or {}
+    cur = tiers.Streams(audio=list(cs.get("audio", [])), subs=list(cs.get("subs", [])))
+    cur_tier = current.get("tier") or tiers.measure(cur, original_language).tier
+    out = []
+    for lang in dict.fromkeys([tiers.lang_key(original_language), "french", "english"]):
+        if lang in ("", "und") or lang in cur.audio:
+            continue
+        tier = tiers.measure(tiers.Streams(audio=cur.audio + [lang], subs=cur.subs), original_language).tier
+        if tier < cur_tier:
+            out.append((lang, tier))
+    return out
+
+
 def dub_plan(current: dict, others: list[Candidate], original_language: str | None, private=lambda c: False) -> dict | None:
     """Donors of one missing audio track for the file in the library (`current`: a files row with streams, tier and
     scene_name): the candidates that likely carry an audio language the file lacks, when adding it lowers the tier.
     Best first: the tier it reaches, a checked estimate, the same kind of source as the file, a public tracker,
     then the smaller download. None when no audio track would help."""
     cs = current.get("streams") or {}
-    cur = tiers.Streams(audio=list(cs.get("audio", [])), subs=list(cs.get("subs", [])))
-    cur_tier = current.get("tier") or tiers.measure(cur, original_language).tier
-    wanted = []
-    for lang in dict.fromkeys([tiers.lang_key(original_language), "french", "english"]):
-        if lang in ("", "und") or lang in cur.audio:
-            continue
-        tier = tiers.measure(tiers.Streams(audio=cur.audio + [lang], subs=cur.subs), original_language).tier
-        if tier < cur_tier:
-            wanted.append((lang, tier))
+    cur_tier = current.get("tier") or tiers.measure(tiers.Streams(audio=list(cs.get("audio", [])),
+                                                                  subs=list(cs.get("subs", []))), original_language).tier
+    wanted = useful_audio(current, original_language)
     if not wanted:
         return None
     base_family = SOURCE_FAMILY.get(parse(current.get("scene_name") or "").source or "")
