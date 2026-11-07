@@ -421,8 +421,23 @@ class Donor(Base):
         row = self.store.get("downloads", did)
         self.assertEqual((r["state"], row["state"], row["purpose"]), ("completed", "completed", "donor"))
         self.assertEqual(importer.json.loads(self.store.kv_get(f"dub:{did}")),
-                         {"language": "french", "fileId": cur, "reachesTier": 1})
+                         {"track": "audio", "language": "french", "fileId": cur, "reachesTier": 1})
         self.assertTrue(self.store.blocked(self.movie["id"]))  # never picked again as an upgrade
+
+    def test_a_rejected_upgrade_with_the_missing_subtitles_becomes_a_subtitle_donor(self):
+        # the file: Swedish audio and English subtitles (T4); the release has French subtitles but no English ones
+        cur = self.add_current(self.movie, None, os.path.join(self.lib, "movies/Movie (2020)/old.mkv"), PLAIN)
+        did = self.download(self.movie, [], [(f"{TITLE}.mkv", "video")])
+        self.store.update("downloads", did, {"purpose": "upgrade"})
+        self.measures[f"{TITLE}.mkv"] = {"streams": {"audio": ["swedish"], "subs": ["french"]}}
+        self.conf.combine_dubs = True  # only dubs on: nothing to take
+        self.assertEqual(self.imp.run(did)["state"], "rejected")
+        did = self.download(self.movie, [], [(f"{TITLE}.mkv", "video")], release=TITLE + "-2")
+        self.store.update("downloads", did, {"purpose": "upgrade", "info_hash": "def"})
+        self.conf.combine_subs = True
+        self.assertEqual(self.imp.run(did)["state"], "completed")
+        self.assertEqual(importer.json.loads(self.store.kv_get(f"dub:{did}")),
+                         {"track": "subs", "language": "french", "fileId": cur, "reachesTier": 3})
 
     def test_a_private_trackers_release_is_never_a_donor(self):
         self.conf.combine_dubs = True

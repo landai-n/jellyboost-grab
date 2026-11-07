@@ -171,25 +171,31 @@ class Importer:
             self.store.update("downloads", row["id"], {"state": "completed", "purpose": "donor", "error": None})
             self.store.kv_put(f"dub:{row['id']}", json.dumps(donor))
             self.store.event("donor", title["id"], measured[0]["episodeId"], row["id"], **donor)
-            log.info("%s: rejected as an upgrade, kept as a donor of %s audio", title.get("name"), donor["language"])
+            log.info("%s: rejected as an upgrade, kept as a donor of %s %s", title.get("name"), donor["language"],
+                     donor["track"])
             return {"state": "completed", "donor": donor}
         self.store.update("downloads", row["id"], {"state": "rejected", "error": reason, "finished_at": now()})
         return {"state": "rejected", "reason": reason}
 
     def _as_donor(self, row: dict, title: dict, ready: list[tuple]) -> dict | None:
-        """A rejected upgrade of one file that has an audio language the current file lacks, whose addition would lower
-        its tier: {language, fileId, reachesTier} when dubs are on, else None."""
-        if not self.conf.combine_dubs or row.get("purpose") != "upgrade" or len(ready) != 1:
+        """A rejected upgrade of one file that has an audio or subtitle language the current file lacks, whose addition
+        would lower its tier: {track, language, fileId, reachesTier} when that kind of donor is on, else None. The track
+        that reaches the lowest tier wins, audio first."""
+        kinds = self.conf.donor_tracks()
+        if not kinds or row.get("purpose") != "upgrade" or len(ready) != 1:
             return None
         if self.conf.private(row.get("indexer")):
             return None  # a private tracker's release is never a mere donor
         _entry, _ep, _v, _side, _m, streams, _tier, current, _reason, hard = ready[0]
         if hard or not current:
             return None  # a wrong length or no video: not the same film
-        for lang, reaches in combine.useful_audio(current, title.get("original_language")):
-            if lang in streams.audio:
-                return {"language": lang, "fileId": current["id"], "reachesTier": reaches}
-        return None
+        has = [(reaches, kind != combine.AUDIO, kind, lang)
+               for kind, lang, reaches in combine.useful_tracks(current, title.get("original_language"), kinds)
+               if lang in (streams.audio if kind == combine.AUDIO else streams.subs)]
+        if not has:
+            return None
+        reaches, _, kind, lang = min(has)
+        return {"track": kind, "language": lang, "fileId": current["id"], "reachesTier": reaches}
 
     def _follows_season(self, row: dict, title: dict, ep: dict | None, current: dict | None, streams, tier: int) -> bool:
         """An episode of the season's target release (set when an upgrade moved the season) as good as the current
@@ -416,6 +422,25 @@ class Importer:
                 "measured_at": now(), "origin": "combined", "download_id": row["id"], "state": "current"})
             self._refresh([folder])
             return file_id
+
+    def add_sidecar(self, current: dict, src: str, lang: str) -> str:
+        """A lined-up subtitle (dubbing.py) saved next to the current file as <name>.<code>.srt, where Jellyfin and
+        the measures find it; it moves with the file (undo, merges). Returns its path."""
+        with self._lock:
+            folder = os.path.dirname(current["path"])
+            stem = os.path.splitext(os.path.basename(current["path"]))[0]
+            final = os.path.join(folder, f"{stem}.{tiers.file_code(lang)}.srt")
+            if os.path.exists(final):
+                raise ImportFailed(f"{final} already exists")
+            tmp = os.path.join(folder, f".{stem}.srt.jbg-tmp")
+            try:
+                shutil.copyfile(src, tmp)
+                os.replace(tmp, final)
+            except OSError:
+                _rm(tmp)
+                raise
+            self._refresh([folder])
+            return final
 
     def _check_space(self, dest_dir: str, size: int) -> None:
         probe = dest_dir

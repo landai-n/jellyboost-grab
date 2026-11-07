@@ -156,8 +156,8 @@ class Scheduler:
         return bool(row and row["upgrade_at"])
 
     def _start_dub(self, s: dict, it: Item) -> bool:
-        """No better release alone: a donor of the missing audio, when dubs are on and the search found one."""
-        if not (self.conf.combine_dubs and self.dubber is not None and (s.get("decision") or {}).get("dubPlan")):
+        """No better release alone: a donor of a missing audio or subtitle track, when on and the search found one."""
+        if not (self.conf.donor_tracks() and self.dubber is not None and (s.get("decision") or {}).get("dubPlan")):
             return False
         got = self.searcher.grab_donor(s["id"], [it.episode_id] if it.episode_id else [])
         if not got:

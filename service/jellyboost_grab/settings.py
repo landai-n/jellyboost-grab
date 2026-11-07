@@ -41,6 +41,10 @@ SETTINGS = [
             "When a better version is asked for and no single release is better, download a release that has the "
             "missing audio (the original or a dub language), line its audio up with the file and add it as a track. The merged "
             "file replaces the old one only if it checks out; the old one stays in the undo folder."),
+    Setting("combine_subs", "combineSubs", "upgrades", "Add missing subtitles",
+            "When a better version is asked for and no single release is better, download a release that has the "
+            "missing subtitles (a subtitle language of the tiers), line them up with the file and save them next to it. "
+            "They are kept only if their timing checks out against the film's speech."),
     Setting("private_indexers", "privateIndexers", "private", "Private trackers",
             "Prowlarr indexers with a ratio to keep, comma-separated. At equal quality a public release wins; an upgrade "
             "takes only a checked single release from them, never a season pack."),

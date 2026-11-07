@@ -5,6 +5,7 @@ is 0 when the command ran (whatever the verdict) and 2 when it could not run (mi
 file, unreadable media). arr-releases runs it with `docker run --rm` on the files.
 
   arr-align subs-align  --video V --sub S --out O [--ref R] [--lang fre] [--audio-lang eng]
+                        (S may be another release's video: its text subtitle in --lang is taken)
   arr-align subs-check  --video V --sub S [--ref R]           (checks only, no lining up)
   arr-align dub-check   --kept K --dub D --ref-lang eng --dub-lang fre
   arr-align dub-merge   --kept K --dub D --out O --ref-lang eng --dub-lang fre --offset S

@@ -41,6 +41,15 @@ class Plan(unittest.TestCase):
         p = combine.dub_plan(self.current, donors, "swedish")
         self.assertEqual([d["title"][-1] for d in p["donors"]], ["C", "B", "A"])  # C is smaller than B
 
+    def test_a_release_with_the_missing_subtitles_is_a_donor_after_the_dubs(self):
+        p = combine.dub_plan(self.current, [cand("Movie.2020.VOSTFR.1080p.WEB-S", {"fr_subs": 0.9}),
+                                            cand("Movie.2020.MULTi.1080p.WEB-Y", {"fr_audio": 0.9})], "swedish")
+        self.assertEqual([(d["title"][-1], d["track"], d["language"], d["reachesTier"]) for d in p["donors"]],
+                         [("Y", "audio", "french", 2), ("S", "subs", "french", 3)])
+        p = combine.dub_plan(self.current, [cand("Movie.2020.MULTi.1080p.WEB-Y", {"fr_audio": 0.9})], "swedish",
+                             kinds=("subs",))
+        self.assertIsNone(p)
+
     def test_nothing_when_no_audio_would_help(self):
         full = {**self.current, "streams": test_importer.FULL, "tier": 1}
         self.assertIsNone(combine.dub_plan(full, [cand("M.2020.MULTi-Y", {"fr_audio": 0.9})], "swedish"))
@@ -70,7 +79,8 @@ class FakeSearcher:
         return None
 
 
-class Flow(test_importer.Base):
+class DubberBase(test_importer.Base):
+    """The dubber over a T4 file (Swedish audio, English subtitles in a file next to it)."""
     def setUp(self):
         super().setUp()
         self.conf.combine_dir = os.path.join(self.tmp.name, "combine")
@@ -81,13 +91,18 @@ class Flow(test_importer.Base):
         self.path = os.path.join(self.lib, "movies/Movie (2020)/Movie.2020.1080p.WEB-GRP.mkv")
         self.fid = self.add_current(self.movie, None, self.path, PLAIN,
                                     folder_files=[self.path[:-4] + ".en.srt"])
+
+    def state(self):
+        return self.store.get("downloads", self.did)["state"]
+
+
+class Flow(DubberBase):
+    def setUp(self):
+        super().setUp()
         self.did = self.download(self.movie, [], [("Movie.2020.MULTi.1080p.WEB-Y.mkv", "video")],
                                  release="Movie.2020.MULTi.1080p.WEB-Y")
         self.store.update("downloads", self.did, {"purpose": "donor", "search_id": 5})
         self.store.kv_put(f"dub:{self.did}", json.dumps({"language": "french", "fileId": self.fid, "reachesTier": 2}))
-
-    def state(self):
-        return self.store.get("downloads", self.did)["state"]
 
     def test_check_merge_measure_and_swap(self):
         self.dub.step()
@@ -153,6 +168,63 @@ class Flow(test_importer.Base):
         self.dub.step()
         self.assertEqual(self.state(), "rejected")
         self.assertEqual(self.jobs.submitted, [])
+
+
+class SubsFlow(DubberBase):
+    """A subtitle donor: its French subtitle lined up and saved next to the file."""
+    def setUp(self):
+        super().setUp()
+        self.did = self.download(self.movie, [], [("Movie.2020.VOSTFR.1080p.WEB-S.mkv", "video"),
+                                                  ("Subs/French.srt", "sub")], release="Movie.2020.VOSTFR.1080p.WEB-S")
+        self.store.update("downloads", self.did, {"purpose": "donor", "search_id": 5})
+        self.store.kv_put(f"dub:{self.did}", json.dumps({"track": "subs", "language": "french", "fileId": self.fid,
+                                                          "reachesTier": 3}))
+
+    def answer(self, streams, ok=True):
+        self.dub.step()
+        (jid, args), = self.jobs.submitted
+        out = args[args.index("--out") + 1]
+        test_importer.put(out, b"1\n00:00:01,000 --> 00:00:02,000\nBonjour\n")
+        self.measures[os.path.basename(self.path)] = {"streams": streams}
+        self.jobs.answers[jid] = {"exit": 0, "result": {"ok": ok, "method": "alass", "shift": 2.0, "reason": "off"}}
+        self.dub.step()
+        return args
+
+    def test_lined_up_and_saved_next_to_the_file(self):
+        args = self.answer({"audio": ["swedish"], "subs": ["english", "french"]})
+        self.assertEqual(args[:5], ["subs-align", "--video", self.path, "--sub", args[4]])
+        self.assertTrue(args[4].endswith("Subs/French.srt"))  # the torrent's subtitle file, not the video
+        self.assertEqual(args[-2:], ["--lang", "french"])
+        self.assertEqual(self.state(), "imported")
+        side = self.path[:-4] + ".fr.srt"
+        self.assertIn(b"Bonjour", open(side, "rb").read())
+        f = self.store.get("files", self.fid)
+        self.assertEqual((f["state"], f["tier"], f["streams"]["subs"]), ("current", 3, ["english", "french"]))
+        ev = self.store.q("SELECT * FROM events WHERE kind='combined'")[0]["data"]
+        self.assertEqual((ev["track"], ev["language"], ev["path"], ev["check"]["method"]), ("subs", "french", side, "alass"))
+        self.assertEqual(self.done, [(self.movie["id"], [])])
+
+    def test_a_subtitle_that_does_not_line_up_is_not_saved(self):
+        self.answer({"audio": ["swedish"], "subs": ["english"]}, ok=False)
+        self.assertEqual(self.state(), "rejected")
+        self.assertFalse(os.path.exists(self.path[:-4] + ".fr.srt"))
+        self.assertEqual(self.searcher.next, [(5, [])])
+
+    def test_no_better_with_it_removes_it(self):
+        self.answer({"audio": ["swedish"], "subs": ["english"]})  # the French subtitle did not count
+        self.assertEqual(self.state(), "rejected")
+        self.assertFalse(os.path.exists(self.path[:-4] + ".fr.srt"))
+        self.assertEqual(self.store.get("files", self.fid)["tier"], 4)
+
+    def test_without_a_subtitle_file_the_video_is_the_source(self):
+        os.remove([f["path"] for f in importer_files(self.store, self.did) if f["kind"] == "sub"][0])
+        self.dub.step()
+        (_, args), = self.jobs.submitted
+        self.assertTrue(args[4].endswith("Movie.2020.VOSTFR.1080p.WEB-S.mkv"))
+
+
+def importer_files(store, did):
+    return json.loads(store.kv_get(f"dl:{did}:files"))
 
 
 class Jobs(unittest.TestCase):

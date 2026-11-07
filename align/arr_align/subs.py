@@ -63,14 +63,24 @@ def write_srt(lines: list[dict], path: str) -> None:
             f.write(f"{i}\n{_fmt(x['start'])} --> {_fmt(x['end'])}\n{x.get('text') or '...'}\n\n")
 
 
-def load_sub(path: str, work: str) -> tuple[list[dict], str]:
-    """Lines of any text subtitle, and an SRT path holding them."""
+TEXT_EXT = (".srt", ".ass", ".ssa", ".vtt")
+
+
+def load_sub(path: str, work: str, lang: str | None = None) -> tuple[list[dict], str]:
+    """Lines of any text subtitle, and an SRT path holding them. `path` may also be a video (another release):
+    its text subtitle in `lang` is taken."""
     if path.lower().endswith(".srt"):
         lines = parse_srt(path)
         if lines:
             return lines, path
     out = os.path.join(work, os.path.basename(path) + ".srt")
-    media.to_srt(path, out)
+    if lang and not path.lower().endswith(TEXT_EXT):
+        n = media.find_text_sub(media.probe(path), lang)
+        if n is None:
+            raise media.MediaError(f"no text subtitle in {media.lang3(lang)} in {path}")
+        media.extract_sub(path, n, out)
+    else:
+        media.to_srt(path, out)
     return parse_srt(out), out
 
 
@@ -298,7 +308,7 @@ def subs_align(video: str, sub: str, out: str, T: dict, ref: str | None = None, 
     try:
         info = media.probe(video)
         dur = media.duration(info)
-        cand, cand_srt = load_sub(sub, work)
+        cand, cand_srt = load_sub(sub, work, lang)
         own = None
         ref_lines = None
         if ref:

@@ -92,6 +92,15 @@ def find_audio(info: dict, lang: str | None) -> int | None:
     return hit
 
 
+def find_text_sub(info: dict, lang: str) -> int | None:
+    """s:N of the subtitle in `lang` to take from a release: a text one, not forced (a forced subtitle only
+    carries the foreign lines). None when there is none."""
+    want = lang3(lang)
+    text = [s for s in streams(info, "subtitle") if s["lang"] == want and s["codec"] in TEXT_SUBS]
+    full = [s for s in text if "forced" not in (s["title"] or "").lower()]
+    return full[0]["n"] if full else None
+
+
 def decode(path: str, n: int, rate: int, extra_filter: str | None = None) -> np.ndarray:
     """Audio stream a:n as mono float32 at `rate`, on the file's absolute timeline (a delayed
     stream is padded with silence from 0)."""

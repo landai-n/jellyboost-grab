@@ -159,6 +159,12 @@ def streams_from_mediainfo(mi: dict | None) -> Streams | None:
     return Streams(audio=audio, subs=_split_mi(mi.get("subtitles")))
 
 
+def file_code(lang: str) -> str:
+    """The code a subtitle file is named with (<name>.fr.srt): the 2-letter one, else a 3-letter one."""
+    codes = sorted(LANG_CODES.get(lang_key(lang), {lang}), key=lambda c: (len(c), c))
+    return next((c for c in codes if len(c) == 2), codes[0])
+
+
 def sidecar_langs(video_name: str, names: list[str]) -> list[str]:
     """Languages of the sidecar subtitles of `video_name` among the file names `names`."""
     base = video_name.rsplit(".", 1)[0].lower()

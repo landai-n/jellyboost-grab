@@ -60,8 +60,15 @@ class Conf:
     # ---- dubs (combine.dub_plan): when an upgrade finds no better release, a donor's audio track is merged into the
     # file by the align worker (jellyboost-align serve), through a jobs folder both see at the same path
     combine_dubs: bool = False
+    # ---- subtitles (combine.dub_plan too): a donor's subtitle in a missing language, lined up by the same worker
+    # (subs-align), is written next to the file as <name>.<lang>.srt
+    combine_subs: bool = False
     combine_dir: str = "/downloads/jellyboost-grab/combine"   # merged files are written here; jobs/ inside
     align_hours: float = 6            # a job not answered in this time fails
+
+    def donor_tracks(self) -> tuple[str, ...]:
+        """What donors may give: "audio" (Add missing dubs), "subs" (Add missing subtitles)."""
+        return tuple(k for k, on in (("audio", self.combine_dubs), ("subs", self.combine_subs)) if on)
     # ---- private trackers (ratio): a public release wins at equal quality, upgrades take checked single releases only,
     # and what is downloaded from them seeds at least until either minimum is reached, then until Deluge's queue stops it
     private_indexers: str = "PrivateTracker"  # comma-separated Prowlarr indexer names

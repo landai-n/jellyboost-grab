@@ -207,9 +207,11 @@ def make_set(work: str, dur: float = 420.0, seed: int = 1) -> dict:
         "quiet_kept": p("quiet-kept.mkv"), "quiet_vf": p("quiet-vf.mkv"),
         "en": p("en.srt"), "fr": p("fr.srt"), "fr_2s": p("fr+2s.srt"), "fr_pal": p("fr-pal.srt"),
         "fr_other": p("fr-other-episode.srt"), "dur": dur,
+        "vf_subs": p("vf-subs.mkv"),                 # VF only, 1.5 s earlier, English then French subs (+2 s)
     }
     mux(out["kept"], dur, [(p("orig.flac"), "eng")])
     mux(out["kept_subs"], dur, [(p("orig.flac"), "eng")], subs=[(p("en.srt"), "eng")])
+    mux(out["vf_subs"], dur - 1.5, [(p("fre-1.5.flac"), "fre")], subs=[(p("en.srt"), "eng"), (p("fr+2s.srt"), "fre")])
     mux(out["multi_offset"], dur + 3.2, [(p("orig+3.2.flac"), "eng"), (p("fre+3.2.flac"), "fre")])
     mux(out["vf_offset"], dur - 1.5, [(p("fre-1.5.flac"), "fre")])
     mux(out["vf_pal"], dur / k, [(p("fre-pal.flac"), "fre")], fps="25")

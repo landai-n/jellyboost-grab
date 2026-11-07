@@ -135,6 +135,16 @@ class Synthetic(unittest.TestCase):
         self.assertTrue(v["ok"], v.get("reason"))
         self.assertEqual((v["method"], v["reference"]), ("alass", "embedded"))
 
+    def test_another_releases_subtitle_is_taken_by_language(self):
+        v = subs.subs_align(self.m["kept_subs"], self.m["vf_subs"], self.out("donor.srt"), T, lang="fre")
+        self.assertTrue(v["ok"], v.get("reason"))
+        truth = subs.parse_srt(self.m["fr"])
+        got = subs.parse_srt(self.out("donor.srt"))
+        self.assertEqual(len(got), len(truth))  # the French stream, not the English one before it
+        self.assertLess(np.median([abs(a["start"] - b["start"]) for a, b in zip(got, truth)]), 0.15)
+        with self.assertRaisesRegex(media.MediaError, "no text subtitle in ger"):
+            subs.subs_align(self.m["kept_subs"], self.m["vf_subs"], self.out("none.srt"), T, lang="ger")
+
     def test_cli_prints_one_json_verdict(self):
         p = subprocess.run(["python3", "-m", "arr_align", "dub-check", "--kept", self.m["quiet_kept"], "--dub",
                             self.m["quiet_vf"], "--ref-lang", "eng", "--dub-lang", "fre"], capture_output=True, text=True)

@@ -308,8 +308,9 @@ class Searcher:
             title["dubs"] = dubs
 
     def _dub_plan(self, out: dict, current: dict | None, whole: list[Candidate], target: Target, season_search: bool) -> None:
-        """A dub for the file we have (carried out when Conf.combine_dubs): when no release is better alone, or when
-        the pick turns out no better once measured."""
+        """A missing audio or subtitle track for the file we have (recorded always; carried out when Conf.combine_dubs
+        or Conf.combine_subs is on for its kind): when no release is better alone, or when the pick turns out no
+        better once measured."""
         if not current or season_search:
             return
         # never a private tracker's release: its picture is the reason to download it, not one audio track (and ratio)
@@ -398,7 +399,10 @@ class Searcher:
         title = self.store.get("titles", s["title_id"])
         tried = plan.setdefault("tried", [])
         blocked = {b.lower() for b in self.store.blocked(s["title_id"])}
+        kinds = self.conf.donor_tracks()
         for donor in plan.get("donors") or []:
+            if donor.get("track", "audio") not in kinds:  # turned off since the search
+                continue
             keys = {donor["key"].lower(), norm(donor.get("title"))} - {""}
             spare = keys & set(self.store.measured_rejects(s["title_id"]))
             if donor["key"] in tried or (keys & blocked and not spare):  # a donor that failed (no better ones stay)
@@ -412,9 +416,11 @@ class Searcher:
                     return None
                 log.warning("start donor %s: %s", donor.get("title"), e)
                 continue
-            self.store.kv_put(f"dub:{did}", json.dumps({"language": donor["language"], "fileId": plan.get("currentFileId"),
+            track = donor.get("track", "audio")
+            self.store.kv_put(f"dub:{did}", json.dumps({"track": track, "language": donor["language"],
+                                                         "fileId": plan.get("currentFileId"),
                                                          "reachesTier": donor["reachesTier"]}))
-            return {"downloadId": did, "language": donor["language"]}
+            return {"downloadId": did, "track": track, "language": donor["language"]}
         return None
 
     def grab(self, search_id: int) -> dict | None:

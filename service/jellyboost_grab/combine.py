@@ -93,8 +93,9 @@ def plan(base: Candidate, others: list[Candidate], original_language: str | None
     }
 
 
-# ---------------------------------------------------------------- dubs for the file in the library (carried out)
+# ---------------------------------------------------------------- tracks for the file in the library (carried out)
 MAX_DUB_DONORS = 3  # tried in order, one at a time
+AUDIO, SUBS = "audio", "subs"  # what a donor gives: an audio track (merged in) or a subtitle (a file next to the video)
 
 
 def _feature(lang: str, original_language: str | None) -> str:
@@ -119,15 +120,40 @@ def useful_audio(current: dict, original_language: str | None) -> list[tuple[str
     return out
 
 
-def dub_plan(current: dict, others: list[Candidate], original_language: str | None, private=lambda c: False) -> dict | None:
-    """Donors of one missing audio track for the file in the library (`current`: a files row with streams, tier and
-    scene_name): the candidates that likely carry an audio language the file lacks, when adding it lowers the tier.
-    Best first: the tier it reaches, a checked estimate, the same kind of source as the file, then the smaller
-    download. The caller leaves private trackers' releases out. None when no audio track would help."""
+def useful_subs(current: dict, original_language: str | None) -> list[tuple[str, int]]:
+    """[(language, tier it reaches)]: the subtitle languages the file lacks whose addition lowers its tier, in the
+    ladder's order."""
+    cs = current.get("streams") or {}
+    cur = tiers.Streams(audio=list(cs.get("audio", [])), subs=list(cs.get("subs", [])))
+    cur_tier = current.get("tier") or tiers.measure(cur, original_language).tier
+    out = []
+    for lang in tiers.SUBS:
+        if lang in cur.subs:
+            continue
+        tier = tiers.measure(tiers.Streams(audio=cur.audio, subs=cur.subs + [lang]), original_language).tier
+        if tier < cur_tier:
+            out.append((lang, tier))
+    return out
+
+
+def useful_tracks(current: dict, original_language: str | None, kinds=(AUDIO, SUBS)) -> list[tuple[str, str, int]]:
+    """[(kind, language, tier it reaches)] of the tracks of `kinds` the file lacks whose addition lowers its tier."""
+    out = [(AUDIO, lang, tier) for lang, tier in useful_audio(current, original_language)] if AUDIO in kinds else []
+    if SUBS in kinds:
+        out += [(SUBS, lang, tier) for lang, tier in useful_subs(current, original_language)]
+    return out
+
+
+def dub_plan(current: dict, others: list[Candidate], original_language: str | None, private=lambda c: False,
+             kinds=(AUDIO, SUBS)) -> dict | None:
+    """Donors of one missing track for the file in the library (`current`: a files row with streams, tier and
+    scene_name): the candidates that likely carry an audio or subtitle language (of `kinds`) the file lacks, when
+    adding it lowers the tier. Best first: the tier it reaches, a checked estimate, the same kind of source as the
+    file, then the smaller download. The caller leaves private trackers' releases out. None when no track would help."""
     cs = current.get("streams") or {}
     cur_tier = current.get("tier") or tiers.measure(tiers.Streams(audio=list(cs.get("audio", [])),
                                                                   subs=list(cs.get("subs", []))), original_language).tier
-    wanted = useful_audio(current, original_language)
+    wanted = useful_tracks(current, original_language, kinds)
     if not wanted:
         return None
     base_family = SOURCE_FAMILY.get(parse(current.get("scene_name") or "").source or "")
@@ -135,23 +161,23 @@ def dub_plan(current: dict, others: list[Candidate], original_language: str | No
     for c in others:
         if c.estimate is None:  # `others` were screened by the caller: "not better than" the file alone is fine here
             continue
-        for lang, tier in wanted:
-            feat = _feature(lang, original_language)
+        for kind, lang, tier in wanted:
+            feat = _feature(lang, original_language) if kind == AUDIO else est.subs_feature(lang)
             p = c.estimate.p.get(feat, 0.0) if feat else 0.0
             if p < LIKELY:
                 continue
             same = base_family is not None and _family(c) == base_family
             rank = (tier, not c.estimate.grounded, not same, private(c), -round(p, 1), c.raw.get("size") or 0)
-            rows.append((rank, c, lang, tier, p, same))
+            rows.append((rank, c, kind, lang, tier, p, same))
     if not rows:
         return None
     rows.sort(key=lambda r: r[0])
     seen, donors = set(), []
-    for _, c, lang, tier, p, same in rows:
+    for _, c, kind, lang, tier, p, same in rows:
         if c.key in seen:
             continue
         seen.add(c.key)
-        donors.append({"key": c.key, "title": c.raw.get("title"), "language": lang, "reachesTier": tier,
+        donors.append({"key": c.key, "title": c.raw.get("title"), "track": kind, "language": lang, "reachesTier": tier,
                        "reachesLabel": tiers.label(tier), "p": round(p, 3), "grounded": c.estimate.grounded,
                        "sameCut": "likely" if same else "unknown", "size": c.raw.get("size"), "raw": c.raw,
                        "files": c.files, "estimate": c.estimate.to_dict()})
