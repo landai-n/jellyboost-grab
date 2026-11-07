@@ -234,6 +234,29 @@ class Pure(unittest.TestCase):
         kept = [x["text"] for x in subs.drop_credits(lines)]
         self.assertEqual(kept, ["Mulai dari yang sederhana.", "Stand by me.", "We are going by the river, Katniss."])
 
+    def test_one_strongly_paired_shift_waives_the_onset_contrast(self):
+        # Mockingjay: 8.96 s, one piece, 98.7 % of lines paired within 7 ms, but the film's speech detection is blurry
+        ref = [{"start": 60.0 + 5 * i, "end": 62.0 + 5 * i, "text": "x"} for i in range(1300)]  # ~6500 s of lines
+        lines = [dict(x) for x in ref]
+        verdicts = {"contrastOk": False, "ownOk": True}
+
+        def speech(sub, sp, own, T_):
+            return {"ok": verdicts["contrastOk"] and verdicts["ownOk"], "onsets": 0.377, "onsetsShifted": 0.367, **verdicts}
+        real = subs.speech_check
+        subs.speech_check = speech
+        try:
+            c = subs.check(lines, 7401.0, T, ref, ref, np.zeros(1), original=[dict(x, start=x["start"] - 8.96) for x in lines])
+            self.assertTrue(c["ok"], c.get("reason"))
+            self.assertIn("waived", c["speech"])
+            verdicts["ownOk"] = False  # starts on speech less often than the file's own subtitle: still rejected
+            self.assertFalse(subs.check(lines, 7401.0, T, ref, ref, np.zeros(1))["ok"])
+            verdicts["ownOk"] = True
+            far = [dict(x, start=x["start"] + 0.6) for x in lines]  # paired, but 600 ms off: not strong
+            self.assertFalse(subs.check(far, 7401.0, T, ref, ref, np.zeros(1))["ok"])
+            self.assertFalse(subs.check(lines, 7401.0, T, None, None, np.zeros(1))["ok"])  # no reference: no waiver
+        finally:
+            subs.speech_check = real
+
     def test_thresholds_override(self):
         os.environ["ARR_ALIGN_THRESHOLDS"] = '{"flat_tolerance_s": 0.01}'
         try:

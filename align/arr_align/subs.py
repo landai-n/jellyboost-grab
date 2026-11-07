@@ -236,11 +236,12 @@ def speech_check(lines: list[dict], speech: np.ndarray | None, own: list[dict] |
     st = onset_share(lines, on, T)
     st_base = float(np.median([onset_share(lines, on, T, s) for s in T["control_shifts_s"]]))
     out.update(onsets=round(st, 3), onsetsShifted=round(st_base, 3))
-    st_ok = st - st_base >= T["onset_contrast"]
+    out["contrastOk"] = st - st_base >= T["onset_contrast"]
+    out["ownOk"] = True
     if own:
         out["onsetsOwn"] = round(onset_share(own, on, T), 3)
-        st_ok = st_ok and st >= out["onsetsOwn"] - T["onset_margin"]
-    out["ok"] = st_ok  # the overlap is recorded only: an aligner maximises it
+        out["ownOk"] = st >= out["onsetsOwn"] - T["onset_margin"]
+    out["ok"] = out["contrastOk"] and out["ownOk"]  # the overlap is recorded only: an aligner maximises it
     return out
 
 
@@ -287,6 +288,14 @@ def check(lines: list[dict], duration: float, T: dict, ref: list[dict] | None, o
                                             [r for r in own if sub[0]["start"] - 1 <= r["start"] <= sub[-1]["end"] + 1] or own, T)
                 pc["ok"] = pc["speech"]["ok"]
             res["pieces"]["checks"].append(pc)
+    # One shift that pairs nearly every line with the file's own subtitle, to the frame: the right subtitle, whatever the
+    # film's speech detection says (a wrong one cannot be moved onto another's lines without being cut into pieces).
+    pr = res.get("pairing") or {}
+    strong = (len(ps) == 1 and pr.get("fraction", 0) >= T["pair_strong_fraction"]
+              and pr.get("medianGap") is not None and pr["medianGap"] <= T["pair_strong_median_s"])
+    sp = res["speech"]
+    if strong and not sp["ok"] and sp.get("ownOk") and "contrastOk" in sp:
+        sp["ok"], sp["waived"] = True, "onset contrast: one shift, lines paired with the file's own subtitle"
     reasons = []
     if not res["coverage"]["ok"]:
         reasons.append(f"does not cover the whole film (lines per quarter {res['coverage']['quarters']})")

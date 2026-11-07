@@ -41,6 +41,8 @@ DEFAULTS: dict = {
     "pair_window_s": 1.0,         # two lines pair when their starts are this close
     "pair_fraction": 0.70,        # recorded only: at least 70% of lines pair with the existing subtitle
     "pair_median_s": 0.250,       # ... with a median start gap under 250 ms
+    "pair_strong_fraction": 0.90, # one shift (one piece) pairing this many lines with the file's own subtitle,
+    "pair_strong_median_s": 0.100,  # this close: the onset contrast is waived (a film whose speech detection is blurry)
     "speech_margin": 0.10,        # recorded only: speech overlap >= the file's own subtitle's, minus this
     "speech_min": 0.35,           # ... without an own subtitle: at least this share on speech
     "onset_window_s": 0.35,       # a line starts on speech: a speech onset within this of its start
