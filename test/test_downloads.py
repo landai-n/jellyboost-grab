@@ -540,6 +540,47 @@ class Probe(Base):
         self.assertIsNone(self.store.torrent_get(c.key))
         self.assertEqual(self.probed, [])
 
+    def test_a_probe_that_gets_nothing_gives_up_early(self):
+        # no seeds: nothing arrives, and the probe stops after probe_stall, not probe_timeout
+        self.conf.probe_timeout, self.conf.probe_stall = 300, 20
+        self.progress = [0]
+        c = cand("Movie.2020.1080p.WEB-GRP")
+        self.assertIsNone(self.dl.probe_header(c, self.movie))
+        self.assertLess(self.now - 1000, 30)
+        self.assertEqual(self.deluge.removed, [("abc123", True)])
+        self.assertIsNone(self.store.torrent_get(c.key))  # no verdict: tried again another day
+
+    def test_waits_for_the_start_of_the_video(self):
+        # 20 MB arrived, but not the file's first bytes: ffprobe would read zeros and call it unreadable
+        path = os.path.join(self.tmp.name, "probe", "M", "Movie.2020.1080p.WEB-GRP.mkv")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as f:
+            f.write(b"\0" * 128 * 1024)
+        self.progress = [0, 500, 1200, 1300, 1400]
+        polls = []
+
+        def status():
+            polls.append(1)
+            if len(polls) == 4:  # the start arrives
+                with open(path, "r+b") as f:
+                    f.write(b"\x1aE\xdf\xa3")
+            return self.status()
+        self.deluge.status["abc123"] = lambda d: status()
+        s = self.dl.probe_header(cand("Movie.2020.1080p.WEB-GRP"), self.movie)
+        self.assertEqual(s.audio, ["swedish", "french"])
+        self.assertGreaterEqual(len(polls), 4)
+
+    def test_a_start_still_missing_is_no_verdict(self):
+        path = os.path.join(self.tmp.name, "probe", "M", "Movie.2020.1080p.WEB-GRP.mkv")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as f:
+            f.write(b"\0" * 128 * 1024)
+        self.result = RuntimeError("0x00 at pos 0 (0x0) invalid as first byte of an EBML number")
+        c = cand("Movie.2020.1080p.WEB-GRP")
+        self.assertIsNone(self.dl.probe_header(c, self.movie))  # timed out waiting for the start
+        self.assertIsNone(self.store.torrent_get(c.key))         # not cached as unreadable
+        self.assertEqual(self.probed, [])
+
     def test_deluge_error_removes(self):
         def boom(d):
             raise ClientError("rpc")

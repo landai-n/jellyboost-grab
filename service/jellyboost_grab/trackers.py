@@ -110,6 +110,7 @@ class Connector:
     name = ""
     indexers: tuple[str, ...] = ()      # Prowlarr indexer names, lower-case
     hosts: tuple[str, ...] = ()         # hosts of the release pages (any subdomain)
+    max_reads = 40                      # pages read from the tracker in one search (cached ones do not count)
 
     def handles(self, result: dict) -> bool:
         if (result.get("indexer") or "").strip().lower() in self.indexers:
@@ -127,6 +128,7 @@ class JsonApi(Connector):
     name = "PublicTracker"
     indexers = ("publictracker",)
     hosts = ("public-tracker.example", "api.public-tracker.example")
+    max_reads = 80                      # a small JSON API
     api = "https://api.public-tracker.example"
 
     def page(self, result: dict, fetch: Fetch) -> Page | None:
@@ -209,6 +211,7 @@ class KeyedApi(Connector):
     name = "PrivateTracker"
     indexers = ("privatetracker",)
     hosts = ("private-tracker.example",)
+    max_reads = 30                      # one request a second
     api = "https://private-tracker.example/api/torrents/"
 
     def __init__(self, key: Callable[[], str], gap: float = 1.0, sleep=time.sleep, clock=time.monotonic):

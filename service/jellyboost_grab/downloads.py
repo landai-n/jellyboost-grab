@@ -34,6 +34,20 @@ STATUS_KEYS = ["files", "file_progress", "save_path", "state", "total_done", "to
                "download_payload_rate", "eta"]
 
 
+
+HEAD = 64 * 1024
+
+
+def _head_written(path: str) -> bool:
+    """Whether the start of a file being downloaded is there: a torrent writes its pieces where they belong, so a file
+    can have its 20 MB elsewhere while its first bytes are still zeros. A missing file is left to ffprobe."""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(HEAD)
+    except OSError:
+        return True
+    return bool(head.strip(b"\0"))
+
 class DryRun(Exception):
     """A full download was asked for in dry-run mode."""
 
@@ -644,9 +658,16 @@ class Downloads:
                 d.call("label.set_torrent", tid, conf.label)
             except ClientError:
                 pass
+            last_done, last_change = -1, self._clock()
             while True:
                 st = d.call("web.get_torrent_status", tid, STATUS_KEYS) or {}
                 files = st.get("files") or []
+                done = int(st.get("total_done") or 0)
+                if done > last_done:
+                    last_done, last_change = done, self._clock()
+                elif self._clock() - last_change > conf.probe_stall:
+                    log.info("probe: nothing downloaded in %ds (%s)", conf.probe_stall, st.get("state"))
+                    return False
                 if idx is None and files and st.get("state") != METADATA:
                     vids = meta.videos(files)
                     if not vids:
@@ -655,16 +676,21 @@ class Downloads:
                     d.call("core.set_torrent_options", tid, {"file_priorities": [1 if i == idx else 0 for i in range(len(files))]})
                 elif idx is not None:
                     progress = st.get("file_progress") or []
-                    if int(st.get("total_done") or 0) >= conf.probe_bytes or (idx < len(progress) and progress[idx] >= 1.0):
-                        break
+                    if done >= conf.probe_bytes or (idx < len(progress) and progress[idx] >= 1.0):
+                        path = os.path.join(conf.deluge_to_local(st.get("save_path") or opts["download_location"]),
+                                            files[idx]["path"])
+                        if _head_written(path):  # the bytes may be elsewhere in the file: wait for its start
+                            break
                 if self._clock() > deadline:
                     log.info("probe: %d bytes not downloaded in %ds", conf.probe_bytes, conf.probe_timeout)
                     return False
                 self._sleep(self.probe_poll)
-            path = os.path.join(conf.deluge_to_local(st.get("save_path") or opts["download_location"]), files[idx]["path"])
             try:
                 r = self._probe_file(path)
             except Exception as e:  # ffprobe cannot read it: an MP4 with its index at the end, say
+                if not _head_written(path):  # its start is still missing: no verdict, try another day
+                    log.info("probe: %s not readable yet: %s", path, e)
+                    return False
                 log.info("probe: %s unreadable: %s", path, e)
                 return None
             streams = r["streams"]

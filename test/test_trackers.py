@@ -281,6 +281,61 @@ class Search(unittest.TestCase):
         self.assertEqual(self.web.calls, [])
 
 
+class CountingConnector(trackers.Connector):
+    """A tracker whose pages all list English audio and Indonesian subtitles; counts what it is asked."""
+
+    def __init__(self, indexer, max_reads=40):
+        self.name, self.indexers, self.max_reads, self.asked = indexer, (indexer.lower(),), max_reads, []
+
+    def page(self, result, fetch):
+        self.asked.append(result["title"])
+        return trackers.Page(None, "Audio: English\nSubtitles: English, Indonesian")
+
+
+class BroadReads(unittest.TestCase):
+    """Pages are cheap next to probes: read for every candidate, per tracker, side by side, within a time budget."""
+
+    def setUp(self):
+        tiers.set_ladder("french", "english, french, indonesian")
+        self.store, self.tid, self.ids = make_store(language="english")
+        self.results = [result(f"A Couple of Lies S01E01 1080p WEB h264-G{n}", "Alpha" if n % 2 else "Beta", 5, 2 * GB,
+                               hash_=f"{n:040d}") for n in range(12)]
+
+    def tearDown(self):
+        tiers.set_ladder("french", "english, french")
+
+    def decide(self, connectors, **kw):
+        s, _ = searcher(self.store, self.results, connectors=connectors, **kw)
+        return s.decide(self.tid, 1, 1, reason="missing")
+
+    def test_every_candidate_of_every_tracker_is_read(self):
+        alpha, beta = CountingConnector("Alpha"), CountingConnector("Beta")
+        out = self.decide((alpha, beta))
+        self.assertEqual((len(alpha.asked), len(beta.asked)), (6, 6))
+        self.assertEqual(out["decision"]["candidates"][0]["estimate"]["source"], "nfo")
+
+    def test_each_tracker_has_its_own_limit(self):
+        alpha, beta = CountingConnector("Alpha", max_reads=2), CountingConnector("Beta")
+        self.decide((alpha, beta))
+        self.assertEqual((len(alpha.asked), len(beta.asked)), (2, 6))
+
+    def test_a_page_read_once_is_never_read_again(self):
+        alpha, beta = CountingConnector("Alpha"), CountingConnector("Beta")
+        self.decide((alpha, beta))
+        again = CountingConnector("Alpha"), CountingConnector("Beta")
+        out = self.decide(again)
+        self.assertEqual([len(c.asked) for c in again], [0, 0])
+        self.assertEqual(out["decision"]["candidates"][0]["estimate"]["source"], "nfo")
+
+    def test_reading_stops_at_the_time_budget(self):
+        conf = test_search.config.Conf()
+        conf.page_seconds = 3
+        ticks = iter(range(1000))
+        alpha = CountingConnector("Alpha")
+        self.decide((alpha,), conf=conf, monotonic=lambda: next(ticks))
+        self.assertLess(len(alpha.asked), 6)
+
+
 class NfoForms(unittest.TestCase):
     def test_a_mediainfo_id_line_is_no_indonesian(self):
         streams = meta.parse_nfo("Audio\nID : 2\nFormat : AAC\nLanguage : English\nText\nID : 3\nLanguage : French")

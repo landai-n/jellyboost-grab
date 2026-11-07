@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import json
 import logging
+import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
 from . import tiers
@@ -55,11 +57,12 @@ def is_dry_run(exc: BaseException) -> bool:
 
 class Searcher:
     def __init__(self, conf, store, prowlarr, nfo_reader, downloads, fetch_torrent=None, clock=None,
-                 results_ttl: float = 600, fetch_page=None, connectors=None):
+                 results_ttl: float = 600, fetch_page=None, connectors=None, monotonic=None):
         self.conf, self.store, self.prowlarr, self.nfo, self.downloads = conf, store, prowlarr, nfo_reader, downloads
         self._fetch = fetch_torrent or prowlarr_mod.torrent_bytes
         self._fetch_page = fetch_page or trackers.http_get
         self._connectors = trackers.CONNECTORS if connectors is None else connectors
+        self._monotonic = monotonic or time.monotonic
         self._clock = clock or utcnow
         self._ttl = results_ttl
         self._cache: dict[tuple, tuple[datetime, list[dict]]] = {}
@@ -344,23 +347,36 @@ class Searcher:
             choose.apply_files(c, files)
 
     def _read_pages(self, ranked: list[Candidate]) -> None:
-        """The tracker's release page of the best candidates that have a connector (trackers.py), from the cache or
-        the tracker."""
-        reads = 0
+        """The trackers' release pages of the candidates (trackers.py): cheap next to a probe, so read broadly, before
+        any probe, for every candidate whose tracker has a connector and whose tracks are not known yet. Cached pages
+        first; then each tracker's queue, in ranking order, up to its own limit, the trackers side by side, until
+        `page_seconds`. A page that cannot be read changes nothing."""
+        queues: dict[trackers.Connector, list[Candidate]] = {}
+        budget = self.conf.max_page_reads
         for c in ranked:
-            if c.rejected:
+            if c.rejected or c.nfo is not None:
                 continue
             conn = trackers.connector_for(c.raw, self._connectors)
             if conn is None:
                 continue
-            if reads >= self.conf.max_page_reads:
-                break
-            reads += 1
             row = self.store.torrent_get(c.key)
             cached = row.get("page") if row else None
             if isinstance(cached, dict):
-                page = trackers.Page.from_dict(cached)
-            else:
+                self._apply_page(c, trackers.Page.from_dict(cached), conn)
+            elif budget > 0 and len(queues.setdefault(conn, [])) < conn.max_reads:
+                queues[conn].append(c)
+                budget -= 1
+        queues = {conn: cands for conn, cands in queues.items() if cands}
+        if not queues:
+            return
+        deadline = self._monotonic() + self.conf.page_seconds
+
+        def read(conn: trackers.Connector, cands: list[Candidate]) -> list[tuple[Candidate, trackers.Page]]:
+            got = []
+            for c in cands:
+                if self._monotonic() >= deadline:
+                    log.info("pages on %s: out of time after %d of %d", conn.name, len(got), len(cands))
+                    break
                 try:
                     page = conn.page(c.raw, self._fetch_page)
                 except (prowlarr_mod.ClientError, ValueError) as e:
@@ -369,13 +385,24 @@ class Searcher:
                 except Exception:  # noqa: BLE001 - a page the connector cannot read never fails the search
                     log.warning("page of %s on %s: unreadable", c.raw.get("title"), conn.name, exc_info=True)
                     continue
-                if page is None:
-                    continue
+                if page is not None:
+                    got.append((c, page))
+            return got
+
+        with ThreadPoolExecutor(max_workers=len(queues), thread_name_prefix="pages") as pool:
+            futures = {conn: pool.submit(read, conn, cands) for conn, cands in queues.items()}
+        for conn, future in futures.items():
+            for c, page in future.result():
                 self.store.torrent_put(c.key, page=page.to_dict())
-            try:
-                choose.apply_page(c, page)
-            except Exception:  # noqa: BLE001
-                log.warning("page of %s on %s: not applied", c.raw.get("title"), conn.name, exc_info=True)
+                self._apply_page(c, page, conn)
+        log.info("pages read: %s", ", ".join(f"{conn.name} {len(f.result())}/{len(queues[conn])}" for conn, f in futures.items()))
+
+    @staticmethod
+    def _apply_page(c: Candidate, page: trackers.Page, conn: trackers.Connector) -> None:
+        try:
+            choose.apply_page(c, page)
+        except Exception:  # noqa: BLE001
+            log.warning("page of %s on %s: not applied", c.raw.get("title"), conn.name, exc_info=True)
 
     def _read_nfos(self, ranked: list[Candidate], bytes_by_key: dict[str, bytes]) -> None:
         reads = 0

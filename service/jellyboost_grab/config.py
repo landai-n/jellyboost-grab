@@ -42,12 +42,14 @@ class Conf:
     nfo_reads: bool = True            # read NFOs through Deluge (NFO-only torrents)
     probe_reads: bool = True          # read the first 20 MB when nothing else tells
     max_torrent_reads: int = 8
-    page_reads: bool = True           # read the tracker's release page of the best candidates (trackers.py)
-    max_page_reads: int = 8
+    page_reads: bool = True           # read the trackers' release pages of the candidates (trackers.py)
+    max_page_reads: int = 200         # pages fetched in one search, all trackers (each has its own limit too)
+    page_seconds: float = 40          # time a search may spend reading pages; trackers are read side by side
     max_nfo_reads: int = 5
     max_probes: int = 3
     probe_bytes: int = 20 * 1024 * 1024
     probe_timeout: int = 300
+    probe_stall: int = 90             # a probe that gets no byte for this long gives up (no seeds, no metadata)
     max_downloads: int = 3            # downloads running at once (probes excluded)
     max_attempts: int = 4             # downloads tried per item and search round
     tick: float = 30                  # scheduler and download poll
