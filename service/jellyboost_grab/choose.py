@@ -43,6 +43,7 @@ class Candidate:
     estimate: est.Estimate | None = None
     files: list[dict] | None = None  # from its .torrent, when read
     nfo: tiers.Streams | None = None
+    page_subs: list[str] = field(default_factory=list)  # subtitle languages its release page names (apply_page)
     notes: list[str] = field(default_factory=list)
     reliability: dict | None = None  # {"group": {n, failed, rate}, "indexer": {...}}, see attach_reliability
 
@@ -117,12 +118,40 @@ def apply_files(c: Candidate, files: list[dict]) -> None:
         c.rejected = c.rejected or "no video file"
 
 
+def apply_page(c: Candidate, page) -> None:
+    """What the tracker's release page says (trackers.Page): the release name as its group wrote it (the group, the
+    languages it names), the file list a magnet lacks, and the tracks of a MediaInfo in the description. A description
+    that lists both audio and subtitles counts as an NFO; subtitles named alone count as present, like subtitle files."""
+    if page.scene_name:
+        r = parse(page.scene_name)
+        filled = []
+        for attr in ("group", "service", "source"):
+            if not getattr(c.release, attr) and getattr(r, attr):
+                setattr(c.release, attr, getattr(r, attr))
+                filled.append(attr)
+        for attr in ("sub_languages", "audio_languages"):
+            extra = [x for x in getattr(r, attr) if x not in getattr(c.release, attr)]
+            getattr(c.release, attr).extend(extra)
+        if filled:
+            c.notes.append("release page: " + page.scene_name)
+    if page.files and c.files is None:
+        apply_files(c, page.files)
+    streams = meta.parse_nfo(page.text) if page.text else None
+    if streams and streams.audio and streams.subs and c.nfo is None:
+        c.nfo = streams
+        c.notes.append("release page: audio " + ", ".join(streams.audio) + "; subtitles " + ", ".join(streams.subs))
+    elif streams and streams.subs:
+        c.page_subs = list(streams.subs)
+        c.notes.append("release page: subtitles " + ", ".join(streams.subs))
+
+
 def rank(cands: list[Candidate], target: Target, priors: list[est.Prior]) -> list[Candidate]:
     """Estimate every candidate not rejected and order them, best first; rejected last."""
     for c in cands:
         if c.rejected:
             continue
         subs = meta.sidecar_subs(c.files or [])
+        subs += [x for x in c.page_subs if x not in subs]
         c.estimate = est.estimate(c.release, target.original_language, priors, c.raw.get("indexer"), subs, c.nfo)
     kept = sorted((c for c in cands if not c.rejected), key=Candidate.sort_key)
     return kept + [c for c in cands if c.rejected]

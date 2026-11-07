@@ -41,6 +41,8 @@ Settings are `JBG_*` environment variables (all in `service/jellyboost_grab/conf
 | `JBG_PRIVATE_SEED_RATIO` / `JBG_PRIVATE_SEED_HOURS` ★ | `1.0` / `72` | The minimum: a private download is never removed before it reaches either. After that it keeps seeding until Deluge's queue stops it (more than Deluge's `max_active_seeding` torrents) or Deluge pauses it. |
 | `JBG_SEED_MIN_FREE_GB` ★ | `50` | Below this free on the downloads disk, the oldest seeds past their minimum are removed. |
 | `JBG_IMPORT_ROOT` | empty | Imports go there instead of the library (rollout test). |
+| `JBG_PAGE_READS`, `JBG_MAX_PAGE_READS` | `1`, `8` | Read the release page of the best candidates on trackers with a connector (PublicTracker, PublicTracker2, PublicTracker3, PrivateTracker with a key): the group's own release name, the file list, a MediaInfo. |
+| `JBG_PRIVATE_TRACKER_API_KEY` ★ | empty | PrivateTracker's API key for its release pages. Normally left empty: grab takes the key of Prowlarr's PrivateTracker indexer. Set on the dashboard only to use another one; the dashboard never shows it back. |
 | `JBG_MAX_DOWNLOADS` ★, `JBG_LIBRARY_HOURS` ★, `JBG_UNDO_DAYS` ★, `JBG_FOLLOW_RETURNING` ★, `JBG_TICK`, `JBG_SEARCH_GAP` | see `config.py` | |
 
 Mounts: the library at `/media` (rw), the host's `/mnt/downloads` at `/downloads` (rw), Prowlarr's `config.xml` at `/config/prowlarr.xml` (ro), the Deluge password file at `/config/deluge.password` (ro), grab's own folder of the services volume, and a data volume at `/data`. The image runs as `1001:1002`, the owner of the library and of Deluge's files. `/mnt/downloads` must let that user create `jellyboost-grab` in it (or create the folder once, owned by 1001:1002).

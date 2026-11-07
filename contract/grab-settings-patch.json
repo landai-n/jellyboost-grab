@@ -104,6 +104,20 @@
           "unit": null
         },
         {
+          "key": "privateTrackerApiKey",
+          "group": "private",
+          "type": "secret",
+          "value": "",
+          "default": "",
+          "overridden": false,
+          "label": "PrivateTracker API key",
+          "help": "Lets grab read PrivateTracker's release presentations (the tracks they list) for its candidates. Leave empty to use the key of Prowlarr's PrivateTracker indexer.",
+          "min": null,
+          "max": null,
+          "unit": null,
+          "isSet": false
+        },
+        {
           "key": "privateSeedHours",
           "group": "private",
           "type": "int",

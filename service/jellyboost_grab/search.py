@@ -11,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 
 from . import tiers
 
-from . import choose, combine, meta
+from . import choose, combine, meta, trackers
 from . import estimate as est
 from . import prowlarr as prowlarr_mod
 from .choose import Candidate, Target
@@ -55,9 +55,11 @@ def is_dry_run(exc: BaseException) -> bool:
 
 class Searcher:
     def __init__(self, conf, store, prowlarr, nfo_reader, downloads, fetch_torrent=None, clock=None,
-                 results_ttl: float = 600):
+                 results_ttl: float = 600, fetch_page=None, connectors=None):
         self.conf, self.store, self.prowlarr, self.nfo, self.downloads = conf, store, prowlarr, nfo_reader, downloads
         self._fetch = fetch_torrent or prowlarr_mod.torrent_bytes
+        self._fetch_page = fetch_page or trackers.http_get
+        self._connectors = trackers.CONNECTORS if connectors is None else connectors
         self._clock = clock or utcnow
         self._ttl = results_ttl
         self._cache: dict[tuple, tuple[datetime, list[dict]]] = {}
@@ -187,6 +189,9 @@ class Searcher:
         torrents: dict[str, bytes] = {}
         if self.conf.torrent_reads:
             self._read_torrents(ranked, torrents)
+            ranked = choose.rank(ranked, target, priors)
+        if self.conf.page_reads:
+            self._read_pages(ranked)
             ranked = choose.rank(ranked, target, priors)
         if self.conf.nfo_reads and self.nfo is not None:
             self._read_nfos(ranked, torrents)
@@ -337,6 +342,34 @@ class Searcher:
                 bytes_by_key[c.key] = data
                 self.store.torrent_put(c.key, files=files)
             choose.apply_files(c, files)
+
+    def _read_pages(self, ranked: list[Candidate]) -> None:
+        """The tracker's release page of the best candidates that have a connector (trackers.py), from the cache or
+        the tracker."""
+        reads = 0
+        for c in ranked:
+            if c.rejected:
+                continue
+            conn = trackers.connector_for(c.raw, self._connectors)
+            if conn is None:
+                continue
+            if reads >= self.conf.max_page_reads:
+                break
+            reads += 1
+            row = self.store.torrent_get(c.key)
+            cached = row.get("page") if row else None
+            if isinstance(cached, dict):
+                page = trackers.Page.from_dict(cached)
+            else:
+                try:
+                    page = conn.page(c.raw, self._fetch_page)
+                except (prowlarr_mod.ClientError, ValueError) as e:
+                    log.info("page of %s on %s: %s", c.raw.get("title"), conn.name, e)
+                    continue
+                if page is None:
+                    continue
+                self.store.torrent_put(c.key, page=page.to_dict())
+            choose.apply_page(c, page)
 
     def _read_nfos(self, ranked: list[Candidate], bytes_by_key: dict[str, bytes]) -> None:
         reads = 0

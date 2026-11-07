@@ -11,6 +11,7 @@ from jellyboost_grab import config  # noqa: E402
 from jellyboost_grab.scheduler import Scheduler  # noqa: E402
 from jellyboost_grab.search import Searcher, parse_time  # noqa: E402
 from jellyboost_grab.store import MOVIE, Store  # noqa: E402
+from test_search import no_network  # noqa: E402
 
 MB = 1024 ** 2
 GB = 1024 ** 3
@@ -111,7 +112,8 @@ class Base(unittest.TestCase):
         self.conf = config.Conf(**{"max_downloads": 3, "max_attempts": 4, **conf})
         self.prowlarr = FakeProwlarr(results)
         self.dl = FakeDownloads(self.store)
-        self.searcher = Searcher(self.conf, self.store, self.prowlarr, None, self.dl, fetch_torrent=lambda r: None, clock=self.clock)
+        self.searcher = Searcher(self.conf, self.store, self.prowlarr, None, self.dl, fetch_torrent=lambda r: None, clock=self.clock,
+                                 fetch_page=no_network)
         self.importer, self.library = FakeImporter(self.store), FakeLibrary()
         self.sched = Scheduler(self.conf, self.store, self.searcher, self.dl, self.importer, self.library,
                                tmdb=FakeTmdb(), clock=self.clock)

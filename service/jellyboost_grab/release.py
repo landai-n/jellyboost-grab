@@ -46,8 +46,10 @@ _LANG_WORDS = {
     "portuguese": r"portuguese|ptbr|pt[ ._-]br", "russian": r"russian|rus", "japanese": r"japanese|jpn",
     "korean": r"korean|kor", "chinese": r"chinese|mandarin|cantonese|chs|cht", "hindi": r"hindi",
     "turkish": r"turkish", "arabic": r"arabic", "hebrew": r"hebrew", "czech": r"czech", "hungarian": r"hungarian",
-    "ukrainian": r"ukrainian", "icelandic": r"icelandic",
-}
+    "ukrainian": r"ukrainian", "icelandic": r"icelandic", "romanian": r"romanian", "thai": r"thai",
+    "telugu": r"telugu", "tamil": r"tamil", "bengali": r"bengali", "greek": r"greek", "vietnamese": r"vietnamese",
+    "indonesian": r"indonesian|indonesia|indo", "persian": r"persian|farsi",
+}  # every language of tiers.LANG_CODES but French (MULTi, VF, VOSTFR say it), so any ladder's languages are read
 _NORDIC = ("swedish", "norwegian", "danish", "finnish")
 _AUDIO_WORDS = {k: re.compile(rf"\b({v})(?![ ._-]?subs?\b)\b", re.IGNORECASE) for k, v in _LANG_WORDS.items()}
 _SUB_WORDS = {k: re.compile(rf"\b({v})[ ._-]?(subs?|subtitles?|subbed)\b|\bsubs?[ ._-]?({v})\b", re.IGNORECASE)

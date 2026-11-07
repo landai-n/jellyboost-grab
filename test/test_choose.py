@@ -41,6 +41,16 @@ class Parse(unittest.TestCase):
         self.assertEqual((r.name, r.year), ("1917", 2019))
         self.assertTrue(parse("Movie.2020.HDCAM.x264").bad)
 
+    def test_every_ladder_language_is_read_in_titles(self):
+        from jellyboost_grab import release
+        ladder = set(tiers.LANG_CODES) - {"french", "spanish (latino)", "portuguese (brazil)"}
+        self.assertEqual(ladder - set(release._LANG_WORDS), set())
+        r = parse("The.Hunger.Games.Mockingjay.Part.1.2014.1080p.BluRay.x264.Sub.Indo-GRP")
+        self.assertEqual(r.sub_languages, ["indonesian"])
+        self.assertEqual(parse("Movie.2014.1080p.WEB-DL.Indonesian.Subs.x264-GRP").sub_languages, ["indonesian"])
+        self.assertEqual(parse("Movie.2014.1080p.WEB-DL.Thai.Greek.Subtitles-GRP").audio_languages, ["thai"])
+        self.assertIn("greek", parse("Movie.2014.1080p.WEB-DL.Thai.Greek.Subtitles-GRP").sub_languages)
+
     def test_multi_episode(self):
         self.assertEqual(parse("Show.S02E03E04.1080p.WEB-DL-X").episodes, [3, 4])
         self.assertEqual(parse("Show 2x05 1080p HDTV").episodes, [5])
@@ -115,6 +125,16 @@ class Estimates(unittest.TestCase):
         e = estimate.estimate(parse("A.Couple.of.Lies.S01.MULTi.AD.1080p.WEB.EAC3.5.1.AV1-BYOR"), "Swedish", priors)
         self.assertLess(e.p["en_subs"], 0.5)
         self.assertIn("title+group", e.evidence)
+
+    def test_a_title_naming_indonesian_subs_makes_them_likely(self):
+        tiers.set_ladder("french", "english, french, indonesian")
+        try:
+            named = estimate.estimate(parse("Movie.2014.1080p.BluRay.x264.Sub.Indo-GRP"), "English")
+            plain = estimate.estimate(parse("Movie.2014.1080p.BluRay.x264-GRP"), "English")
+            self.assertGreaterEqual(named.p["id_subs"], 0.8)
+            self.assertLess(plain.p["id_subs"], 0.5)
+        finally:
+            tiers.set_ladder("french", "english, french")
 
     def test_nfo_wins(self):
         e = estimate.estimate(parse("Y.S01.MULTi.1080p.WEB-BYOR"), "Swedish", nfo=GRACE)

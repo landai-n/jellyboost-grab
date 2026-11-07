@@ -19,7 +19,7 @@ from dataclasses import dataclass
 
 from .deluge import Deluge
 
-from . import __version__, config, services, tiers
+from . import __version__, config, services, tiers, trackers
 from .api import Api, search_json, serve
 from .config import read_secret
 from .nfo import NfoReader
@@ -89,7 +89,8 @@ def build(conf: config.Conf) -> Parts:
     downloads = Downloads(conf, store, deluge)
     downloads.enabled = bool(password)
     importer = Importer(conf, store, library, jellyboost)
-    searcher = Searcher(conf, store, prowlarr, nfo, downloads)
+    searcher = Searcher(conf, store, prowlarr, nfo, downloads,
+                        connectors=trackers.connectors(lambda: conf.private_tracker_api_key or prowlarr.indexer_field("privatetracker", "apikey") or ""))
     jobs = AlignJobs(os.path.join(conf.combine_dir, "jobs"))
     dubber = Dubber(conf, store, jobs, importer, library, searcher)
     scheduler = Scheduler(conf, store, searcher, downloads, importer, library, tmdb=tmdb, dubber=dubber)

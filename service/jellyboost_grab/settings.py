@@ -22,6 +22,7 @@ class Setting:
     min: float | None = None
     max: float | None = None
     unit: str | None = None
+    secret: bool = False  # a key: saved, never sent back (GET says whether one is set)
 
 
 SETTINGS = [
@@ -48,6 +49,9 @@ SETTINGS = [
     Setting("private_indexers", "privateIndexers", "private", "Private trackers",
             "Prowlarr indexers with a ratio to keep, comma-separated. At equal quality a public release wins; an upgrade "
             "takes only a checked single release from them, never a season pack."),
+    Setting("private_tracker_api_key", "privateTrackerApiKey", "private", "Private tracker API key",
+            "Lets grab read PrivateTracker's release presentations (the tracks they list) for its candidates. Leave empty to "
+            "use the key of Prowlarr's PrivateTracker indexer.", secret=True),
     Setting("private_seed_hours", "privateSeedHours", "private", "Minimum seeding time",
             "A download from a private tracker is never removed before it has seeded this long or reached the ratio "
             "below. After that it keeps seeding until Deluge's queue stops it (more torrents than Deluge's maximum "
@@ -127,10 +131,17 @@ class Settings:
 
     def get(self) -> dict:
         stored = self._stored()
-        return {"settings": [
-            {"key": s.key, "group": s.group, "type": _type(self.defaults[s.field]), "value": getattr(self.conf, s.field),
-             "default": self.defaults[s.field], "overridden": s.field in stored, "label": s.label, "help": s.help,
-             "min": s.min, "max": s.max, "unit": s.unit} for s in SETTINGS]}
+        return {"settings": [self._shown(s, stored) for s in SETTINGS]}
+
+    def _shown(self, s: Setting, stored: dict) -> dict:
+        value, default = getattr(self.conf, s.field), self.defaults[s.field]
+        out = {"key": s.key, "group": s.group, "type": "secret" if s.secret else _type(default),
+               "value": "" if s.secret else value, "default": "" if s.secret else default,
+               "overridden": s.field in stored, "label": s.label, "help": s.help, "min": s.min, "max": s.max,
+               "unit": s.unit}
+        if s.secret:
+            out["isSet"] = bool(value)
+        return out
 
     def patch(self, body: dict) -> dict:
         """{key: value | None (back to the default)}; all or nothing."""
@@ -154,7 +165,8 @@ class Settings:
                 self.store.kv_put(f"setting:{s.field}", json.dumps(value))
         if changes:
             self.apply()
-            self.store.event("settings", None, changed={s.key: v for s, v in changes.items()})
+            self.store.event("settings", None, changed={s.key: ("set" if v else "cleared") if s.secret else v
+                                                         for s, v in changes.items()})
         return self.get()
 
 

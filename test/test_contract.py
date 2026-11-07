@@ -135,7 +135,7 @@ class World(test_api.Case):
                    test_search.result(GRACE, "PublicTracker", 5, 900 * test_search.MB, hash_="a" * 40)]
         self.dl = FakeDownloads(self.store, self.conf)
         self.searcher = Searcher(self.conf, self.store, test_search.FakeProwlarr(results), None, self.dl,
-                                 fetch_torrent=lambda r: None, clock=lambda: NOW)
+                                 fetch_torrent=lambda r: None, clock=lambda: NOW, fetch_page=test_search.no_network)
         self.sched = Scheduler(self.conf, self.store, self.searcher, self.dl, self.importer, self.api.library,
                                tmdb=FakeTmdb(), clock=lambda: NOW)
         self.api = api.Api(self.conf, self.store, self.sched, self.searcher, self.dl, self.importer, self.api.library,

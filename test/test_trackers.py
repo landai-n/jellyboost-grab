@@ -1,0 +1,286 @@
+import json
+import os
+import sys
+import unittest
+
+HERE = os.path.dirname(__file__)
+sys.path.insert(0, os.path.join(HERE, "..", "service"))
+
+from jellyboost_grab import meta, tiers, trackers  # noqa: E402
+from jellyboost_grab.choose import Candidate, apply_page  # noqa: E402
+from jellyboost_grab.deluge import ClientError  # noqa: E402
+from jellyboost_grab.release import parse  # noqa: E402
+
+import test_search  # noqa: E402
+from test_search import GB, make_store, result, searcher  # noqa: E402
+
+FIXTURES = os.path.join(HERE, "fixtures", "trackers")
+
+
+def fixture(name: str) -> bytes:
+    with open(os.path.join(FIXTURES, name), "rb") as f:
+        return f.read()
+
+
+class FakeWeb:
+    """The pages a connector may ask for, by URL; anything else is a failure, never the network."""
+
+    def __init__(self, pages: dict[str, bytes]):
+        self.pages, self.calls = pages, []
+
+    def __call__(self, url: str) -> bytes:
+        self.calls.append(url)
+        if url not in self.pages:
+            raise ClientError(f"no page {url}")
+        return self.pages[url]
+
+
+PUB = {"indexer": "PublicTracker", "infoUrl": "https://public-tracker.example/description.php?id=75062588"}
+PUB_WEB = FakeWeb({"https://api.public-tracker.example/t.php?id=75062588": fixture("pub1-t-75062588.json"),
+                   "https://api.public-tracker.example/f.php?id=75062588": fixture("pub1-f-75062588.json"),
+                   "https://api.public-tracker.example/t.php?id=73556489": fixture("pub1-t-73556489.json"),
+                   "https://api.public-tracker.example/f.php?id=73556489": fixture("pub1-f-73556489.json")})
+
+
+class Connectors(unittest.TestCase):
+    def test_picked_by_indexer_or_page_host(self):
+        self.assertIsInstance(trackers.connector_for(PUB), trackers.JsonApi)
+        self.assertIsInstance(trackers.connector_for({"indexer": "x", "infoUrl": "https://public-tracker2.example/view/1"}), trackers.FileListPage)
+        self.assertIsInstance(trackers.connector_for({"indexer": "PublicTracker3"}), trackers.DescriptionPage)
+        self.assertIsInstance(trackers.connector_for({"indexer": "y", "infoUrl": "https://www.public-tracker3.example/detail/2"}),
+                              trackers.DescriptionPage)
+        self.assertIsNone(trackers.connector_for({"indexer": "PublicTracker4", "infoUrl": "https://www.public-tracker4.example/torrent/1/x"}))
+        self.assertIsNone(trackers.connector_for({"indexer": "PrivateTracker", "infoUrl": "https://private-tracker.example/torrent/x"}))
+
+    def test_pirate_bay_mediainfo_and_files(self):
+        page = trackers.JsonApi().page(PUB, PUB_WEB)
+        # the site cuts the name ("…-FLUX[T"); the description has it whole
+        self.assertEqual(page.scene_name, "Dune.Part.Two.2024.2160p.WEB-DL.DDP5.1.Atmos.DV.HDR.H.265-FLUX[TQx]")
+        self.assertEqual([f["path"] for f in page.files][0], "Dune.Part.Two.2024.2160p.WEB-DL.DDP5.1.Atmos.DV.HDR.H.265-FLUX.mkv")
+        streams = meta.parse_nfo(page.text)
+        self.assertEqual(streams.audio, ["english"])
+        self.assertEqual(streams.subs[:3], ["english", "german", "spanish"])
+
+    def test_pirate_bay_without_a_description(self):
+        page = trackers.JsonApi().page({"indexer": "PublicTracker", "infoUrl": "https://public-tracker.example/description.php?id=73556489"},
+                                         PUB_WEB)
+        self.assertEqual((page.scene_name, page.text), ("Dune.2021.2160p.BluRay.REMUX.HEVC.DTS-HD.MA.TrueHD.7.1.Atmos-FGT", ""))
+        self.assertEqual(len(page.files), 2)
+        self.assertIsNone(trackers.JsonApi().page({"indexer": "PublicTracker", "infoUrl": None}, PUB_WEB))
+
+    def test_pub2_file_list(self):
+        web = FakeWeb({"https://public-tracker2.example/view/936153": fixture("pub2-936153.html")})
+        page = trackers.FileListPage().page({"indexer": "PublicTracker2", "infoUrl": "https://public-tracker2.example/view/936153"}, web)
+        self.assertEqual(page.text, "")  # "No description"
+        self.assertEqual(page.files, [{"path": "Woman in the Dunes 1964 BluRay 720p x264 AAC-Shiniori.mp4", "size": int(2.5 * GB)}])
+
+    def test_pub2_description_lists_subtitles(self):
+        html = (b'<h3 class="panel-title">\nX 2014 1080p\n</h3><div markdown-text class="panel-body" id="torrent-description">'
+                b'**Subtitles:** English, Indonesian, Malay</div>')
+        page = trackers.FileListPage().page({"infoUrl": "https://public-tracker2.example/view/5"}, FakeWeb({"https://public-tracker2.example/view/5": html}))
+        self.assertEqual(meta.parse_nfo(page.text).subs, ["english", "indonesian"])
+
+    def test_pub3_gives_the_group_s_name(self):
+        web = FakeWeb({"https://www.public-tracker3.example/detail/68202": fixture("pub3-68202.html")})
+        page = trackers.DescriptionPage().page({"indexer": "PublicTracker3", "infoUrl": "https://www.public-tracker3.example/detail/68202"}, web)
+        self.assertEqual(page.scene_name, "Dune.Prophecy.S01E06.FiNAL.MULTi.1080p.WEB.x264-FW")
+        self.assertTrue(page.text.startswith("Dans un futur"))
+        self.assertIsNone(page.files)
+
+    def test_page_round_trips_through_the_cache(self):
+        page = trackers.Page("A.B.C.D-GRP", "Audio: English", [{"path": "a.mkv", "size": 1}])
+        self.assertEqual(trackers.Page.from_dict(json.loads(json.dumps(page.to_dict()))), page)
+
+
+PRIVATE_SLUG = "the-hunger-games-mockingjay-part-1-2014-multi-truefrench-1080p-bluray-x264-airline-hunger-games-la-revolte-partie-1-ec2185fb"
+
+
+class KeyedApiConnector(unittest.TestCase):
+    """PrivateTracker's API, with the account's key: the uploader's presentation lists the tracks."""
+
+    def connector(self, key="k3y", sleeps=None):
+        return trackers.KeyedApi(lambda: key, sleep=(sleeps.append if sleeps is not None else lambda s: None))
+
+    def web(self, slug, name):
+        return FakeWeb({f"https://private-tracker.example/api/torrents/{slug}?apikey=k3y": fixture(name)})
+
+    def read(self, fixture_name, slug="x-1"):
+        r = {"indexer": "PrivateTracker", "infoUrl": f"https://private-tracker.example/torrent/{slug}"}
+        return meta.parse_nfo(self.connector().page(r, self.web(slug, fixture_name)).text)
+
+    def test_mockingjay_second_presentation(self):
+        streams = self.read("priv-4389.json", PRIVATE_SLUG)
+        self.assertEqual((streams.audio, streams.subs), (["french", "english"], ["french"]))
+
+    def test_the_presentations_uploaders_use(self):
+        cases = {"priv-24522.json": (["french", "english"], ["french", "english"]),         # FW: headings, one track a line
+                 "priv-918463.json": (["french", "english"], ["english", "arabic", "dutch", "french", "italian",
+                                                                "portuguese", "spanish"]),  # HTML, "Lang | Text/SRT"
+                 "priv-895968.json": (["english", "french"], ["english", "french"]),         # "AUDIO 1....: Anglais"
+                 "priv-893429.json": (["french", "english"], ["french"]),                    # "French Full + Forced"
+                 "priv-57919.json": (["french", "english"], ["french", "english"])}          # "(forced), (full)"
+        for name, (audio, subs) in cases.items():
+            with self.subTest(name):
+                streams = self.read(name)
+                self.assertEqual((streams.audio, streams.subs), (audio, subs))
+
+    def test_no_key_no_request(self):
+        web = FakeWeb({})
+        page = self.connector(key="").page({"indexer": "PrivateTracker", "infoUrl": "https://private-tracker.example/torrent/x-1"}, web)
+        self.assertIsNone(page)
+        self.assertEqual(web.calls, [])
+
+    def test_one_request_a_second(self):
+        sleeps = []
+        c = self.connector(sleeps=sleeps)
+        web = FakeWeb({f"https://private-tracker.example/api/torrents/x-{n}?apikey=k3y": fixture("priv-24522.json") for n in (1, 2)})
+        for n in (1, 2):
+            c.page({"indexer": "PrivateTracker", "infoUrl": f"https://private-tracker.example/torrent/x-{n}"}, web)
+        self.assertEqual(len(sleeps), 1)
+        self.assertGreater(sleeps[0], 0.9)
+
+    def test_only_with_a_key_among_the_connectors(self):
+        self.assertFalse(any(isinstance(c, trackers.KeyedApi) for c in trackers.connectors()))
+        self.assertIsInstance(trackers.connector_for({"indexer": "PrivateTracker"}, trackers.connectors(lambda: "k")), trackers.KeyedApi)
+
+    def test_a_failure_never_shows_the_key(self):
+        try:
+            trackers.http_get("http://127.0.0.1:9/api/torrents/x?apikey=s3cret", timeout=2)
+        except ClientError as e:
+            self.assertNotIn("s3cret", str(e))
+
+
+class ProwlarrKey(unittest.TestCase):
+    """PrivateTracker's key comes from Prowlarr's indexer, which grab already reads with Prowlarr's own key."""
+
+    def prowlarr(self, indexers, clock):
+        from jellyboost_grab.prowlarr import Prowlarr
+        p = Prowlarr("http://prowlarr", "/nowhere", clock=lambda: clock[0])
+        p.calls = 0
+
+        def get(path):
+            p.calls += 1
+            if isinstance(indexers, Exception):
+                raise indexers
+            return indexers
+        p._get = get
+        return p
+
+    def test_the_indexer_s_key(self):
+        clock = [0.0]
+        p = self.prowlarr([{"name": "PublicTracker2", "definitionName": "publictracker2", "fields": []},
+                           {"name": "PrivateTracker", "definitionName": "privatetracker",
+                            "fields": [{"name": "definitionFile", "value": "privatetracker"}, {"name": "apikey", "value": "ptk_k"}]}],
+                          clock)
+        self.assertEqual(p.indexer_field("privatetracker", "apikey"), "ptk_k")
+        self.assertEqual(p.indexer_field("PrivateTracker", "apikey"), "ptk_k")
+        self.assertEqual(p.calls, 1)  # read once, kept 10 minutes
+        clock[0] = 601
+        p.indexer_field("privatetracker", "apikey")
+        self.assertEqual(p.calls, 2)
+
+    def test_a_hidden_or_missing_key_is_none(self):
+        for indexers in ([{"definitionName": "privatetracker", "fields": [{"name": "apikey", "value": "********"}]}],
+                         [{"definitionName": "privatetracker", "fields": [{"name": "apikey", "value": ""}]}],
+                         [], ClientError("prowlarr indexer: HTTP 500")):
+            with self.subTest(indexers):
+                self.assertIsNone(self.prowlarr(indexers, [0.0]).indexer_field("privatetracker", "apikey"))
+
+
+class ApplyPage(unittest.TestCase):
+    def cand(self, title):
+        return Candidate(raw={"title": title}, release=parse(title))
+
+    def test_scene_name_fills_the_group(self):
+        c = self.cand("Dune: Prophecy S01E06 FINAL 2024 MULTI HDTV 1080p")
+        apply_page(c, trackers.Page("Dune.Prophecy.S01E06.FiNAL.MULTi.1080p.WEB.x264-FW"))
+        self.assertEqual(c.release.group, "FW")
+        self.assertIn("release page: Dune.Prophecy.S01E06.FiNAL.MULTi.1080p.WEB.x264-FW", c.notes)
+
+    def test_a_full_mediainfo_counts_as_an_nfo(self):
+        c = self.cand("X.2024.1080p.WEB-GRP")
+        apply_page(c, trackers.Page(None, "--Audio\nLanguage = English\nIncluded subtitles = English, French"))
+        self.assertEqual((c.nfo.audio, c.nfo.subs), (["english"], ["english", "french"]))
+
+    def test_subtitles_named_alone_count_as_present(self):
+        c = self.cand("X.2024.1080p.WEB-GRP")
+        apply_page(c, trackers.Page(None, "Subtitles: Indonesian, English"))
+        self.assertIsNone(c.nfo)
+        self.assertEqual(c.page_subs, ["indonesian", "english"])
+
+    def test_page_files_stand_in_for_a_magnet_s(self):
+        c = self.cand("X.2024.1080p.WEB-GRP")
+        apply_page(c, trackers.Page(None, "", [{"path": "X.mkv", "size": 2 * GB}, {"path": "Subs/Indonesian.srt", "size": 9}]))
+        self.assertEqual(meta.sidecar_subs(c.files), ["indonesian"])
+
+
+class Search(unittest.TestCase):
+    """A magnet from PublicTracker: its page tells the tracks the title does not."""
+
+    def setUp(self):
+        tiers.set_ladder("french", "english, french, indonesian")
+        self.store, self.tid, self.ids = make_store(language="english")
+        self.title = "A Couple of Lies S01E01 1080p WEB h264-GRACE"
+        r = result(self.title, "PublicTracker", 5, 2 * GB, hash_="c" * 40)
+        r["infoUrl"] = "https://public-tracker.example/description.php?id=9"
+        self.results = [r]
+        descr = ("A.Couple.of.Lies.S01E01.1080p.WEB.h264-GRACE\n--Audio\nLanguage = English\n"
+                 "Included subtitles = English, French, Indonesian")
+        self.web = FakeWeb({"https://api.public-tracker.example/t.php?id=9": json.dumps({"name": "A.Couple.of.Lies.S01E01.1080p.WEB.h264-GRACE",
+                                                                          "descr": descr}).encode(),
+                            "https://api.public-tracker.example/f.php?id=9": json.dumps([{"name": ["a.mkv"], "size": [2 * GB]}]).encode()})
+
+    def tearDown(self):
+        tiers.set_ladder("french", "english, french")
+
+    def candidate(self, out):
+        return out["decision"]["candidates"][0]
+
+    def test_the_page_decides_the_estimate(self):
+        s, _ = searcher(self.store, self.results, fetch_page=self.web)
+        c = self.candidate(s.decide(self.tid, 1, 1, reason="missing"))
+        self.assertEqual(c["estimate"]["source"], "nfo")
+        self.assertEqual(c["nfo"]["subs"], ["english", "french", "indonesian"])
+        self.assertIn("release page: audio english; subtitles english, french, indonesian", c["notes"])
+
+    def test_a_page_is_read_once(self):
+        s, _ = searcher(self.store, self.results, fetch_page=self.web)
+        s.decide(self.tid, 1, 1, reason="missing")
+        s.decide(self.tid, 1, 1, reason="missing", reuse=False)
+        self.assertEqual(len([u for u in self.web.calls if "t.php" in u]), 1)
+
+    def test_a_tracker_that_fails_changes_nothing(self):
+        s, _ = searcher(self.store, self.results, fetch_page=FakeWeb({}))
+        c = self.candidate(s.decide(self.tid, 1, 1, reason="missing"))
+        self.assertIsNone(c["nfo"])
+        self.assertEqual(c["estimate"]["source"], "title")
+
+    def test_pages_off(self):
+        conf = test_search.config.Conf()
+        conf.page_reads = False
+        s, _ = searcher(self.store, self.results, conf=conf, fetch_page=self.web)
+        s.decide(self.tid, 1, 1, reason="missing")
+        self.assertEqual(self.web.calls, [])
+
+
+class NfoForms(unittest.TestCase):
+    def test_a_mediainfo_id_line_is_no_indonesian(self):
+        streams = meta.parse_nfo("Audio\nID : 2\nFormat : AAC\nLanguage : English\nText\nID : 3\nLanguage : French")
+        self.assertEqual((streams.audio, streams.subs), (["english"], ["french"]))
+
+    def test_french_presentations(self):
+        streams = meta.parse_nfo("Langues\nIndonésien [AAC 2.0]\nSous-titres\nFrançais [Forcés]\nIndonésien [Complets]")
+        self.assertEqual((streams.audio, streams.subs), (["indonesian"], ["indonesian"]))
+        self.assertEqual(meta.parse_nfo("Langue : True French, Anglais\nSous-titre : True French").audio, ["french", "english"])
+
+    def test_equals_sign_and_included_subtitles(self):
+        streams = meta.parse_nfo("--Audio\nLanguage = Indonesian\nIncluded subtitles = English, Indonesian")
+        self.assertEqual((streams.audio, streams.subs), (["indonesian"], ["english", "indonesian"]))
+
+    def test_subtitle_files_named_in_any_ladder_language(self):
+        files = [{"path": p, "size": 1} for p in ("Subs/Indonesian.srt", "Subs/2_English.srt", "x.fr.forced.srt", "X.2014-GRP.srt")]
+        self.assertEqual(meta.sidecar_subs(files), ["indonesian", "english", "french"])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -46,6 +46,33 @@ class SettingsTest(unittest.TestCase):
                          ("bool", "int", "float", "text"))
 
 
+class SecretSettings(unittest.TestCase):
+    """PrivateTracker's API key: saved from the dashboard, never sent back."""
+
+    def setUp(self):
+        self.store = Store(":memory:")
+        self.conf = config.Conf()
+        self.settings = Settings(self.conf, self.store)
+
+    def shown(self):
+        return next(s for s in self.settings.get()["settings"] if s["key"] == "privateTrackerApiKey")
+
+    def test_saved_but_never_shown(self):
+        self.assertEqual((self.shown()["type"], self.shown()["isSet"]), ("secret", False))
+        got = self.settings.patch({"privateTrackerApiKey": "ptk_s3cret"})
+        self.assertEqual(self.conf.private_tracker_api_key, "ptk_s3cret")
+        self.assertNotIn("s3cret", repr(got))
+        self.assertEqual((self.shown()["value"], self.shown()["isSet"]), ("", True))
+        events = self.store.q("SELECT data FROM events WHERE kind='settings'")
+        self.assertNotIn("s3cret", repr(events))
+        self.assertEqual(events[-1]["data"]["changed"], {"privateTrackerApiKey": "set"})
+
+    def test_cleared(self):
+        self.settings.patch({"privateTrackerApiKey": "ptk_s3cret"})
+        self.settings.patch({"privateTrackerApiKey": None})
+        self.assertEqual((self.conf.private_tracker_api_key, self.shown()["isSet"]), ("", False))
+
+
 class LadderSettings(unittest.TestCase):
     def setUp(self):
         self.addCleanup(tiers.set_ladder, ("french",), ("english", "french"))

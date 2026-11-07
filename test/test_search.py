@@ -90,8 +90,14 @@ def searcher(store, results, conf=None, **kw):
     conf = conf or config.Conf()
     dl = kw.pop("downloads", None) or FakeDownloads(store)
     clock = kw.pop("clock", None) or (lambda: datetime(2026, 11, 5, tzinfo=timezone.utc))
+    kw.setdefault("fetch_page", no_network)
     return Searcher(conf, store, FakeProwlarr(results), kw.pop("nfo", None), dl, fetch_torrent=kw.pop("fetch", lambda r: None),
                     clock=clock, **kw), dl
+
+
+def no_network(url):
+    from jellyboost_grab.deluge import ClientError
+    raise ClientError(f"tests do not read {url}")
 
 
 class CoupleOfLies(unittest.TestCase):

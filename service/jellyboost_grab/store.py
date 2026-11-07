@@ -90,11 +90,11 @@ CREATE TABLE IF NOT EXISTS reliability (                 -- key: group:<name> | 
   failed INTEGER NOT NULL DEFAULT 0, blocklisted INTEGER NOT NULL DEFAULT 0, stalled INTEGER NOT NULL DEFAULT 0,
   honest INTEGER NOT NULL DEFAULT 0, overpromised INTEGER NOT NULL DEFAULT 0, updated_at TEXT
 );
-CREATE TABLE IF NOT EXISTS torrents (key TEXT PRIMARY KEY, files TEXT, nfo TEXT, probe TEXT, fetched_at TEXT);
+CREATE TABLE IF NOT EXISTS torrents (key TEXT PRIMARY KEY, files TEXT, nfo TEXT, probe TEXT, page TEXT, fetched_at TEXT);
 CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT);
 """
 JSON_COLS = {"names", "streams", "covers", "decision", "episode_ids", "release", "expected", "measured", "data",
-             "files", "nfo", "probe", "dubs"}
+             "files", "nfo", "probe", "dubs", "page"}
 COUNTERS = ("grabbed", "imported", "failed", "blocklisted", "stalled", "honest", "overpromised")
 MOVIE = -1  # season and episode of a movie in the schedule
 
@@ -136,6 +136,9 @@ class Store:
                                    (json.dumps({"french": {"mark": r[1], "seen": r[2]}}), r[0]))
                 self.c.execute("UPDATE titles SET french_dub=NULL, french_dub_seen=NULL")
                 self.c.commit()
+            if "page" not in {r[1] for r in self.c.execute("PRAGMA table_info(torrents)")}:
+                # what the tracker's release page said (trackers.Page.to_dict)
+                self.c.execute("ALTER TABLE torrents ADD COLUMN page TEXT")
             if "upgrade_at" not in {r[1] for r in self.c.execute("PRAGMA table_info(schedule)")}:
                 # when a better version was asked for (null: none asked; upgrades are searched only when asked)
                 self.c.execute("ALTER TABLE schedule ADD COLUMN upgrade_at TEXT")

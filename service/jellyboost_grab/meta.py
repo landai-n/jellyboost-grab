@@ -71,7 +71,8 @@ def nfo_files(files: list[dict]) -> list[dict]:
     return [f for f in files if ext(f["path"]) == "nfo" and f["size"] < 512 * 1024]
 
 
-_SUB_NAME = re.compile(r"(?i)(?:^|[/._ \-\[(])(?:\d+_)?([a-z]{2,3}|english|french|francais|français)(?:[._ \-\])](?:forced|sdh|cc|hi|full))*\.(srt|ass|ssa|sub|idx|sup|vtt)$")
+# the language as a code or a name (any of tiers.LANG_CODES: Subs/Indonesian.srt), checked by sidecar_subs
+_SUB_NAME = re.compile(r"(?i)(?:^|[/._ \-\[(])(?:\d+_)?([a-zçé]{2,}|[a-z]{2,3})(?:[._ \-\])](?:forced|sdh|cc|hi|full))*\.(srt|ass|ssa|sub|idx|sup|vtt)$")
 
 
 def sidecar_subs(files: list[dict]) -> list[str]:
@@ -96,7 +97,13 @@ _FREE_LANG = {
     "suédois": "swedish", "allemand": "german", "espagnol": "spanish", "italien": "italian", "japonais": "japanese",
     "coreen": "korean", "coréen": "korean", "danois": "danish", "norvegien": "norwegian", "norvégien": "norwegian",
     "neerlandais": "dutch", "néerlandais": "dutch", "portugais": "portuguese", "russe": "russian",
-}
+    "true french": "french", "québécois": "french", "quebecois": "french", "arabe": "arabic", "chinois": "chinese",
+    "mandarin": "chinese", "cantonais": "chinese", "grec": "greek", "roumain": "romanian", "thaï": "thai",
+    "vietnamien": "vietnamese", "indonésien": "indonesian", "indonesien": "indonesian", "persan": "persian",
+    "turc": "turkish", "polonais": "polish", "tchèque": "czech", "tcheque": "czech", "hongrois": "hungarian",
+    "ukrainien": "ukrainian", "hébreu": "hebrew", "hebreu": "hebrew", "finnois": "finnish", "finlandais": "finnish",
+    "islandais": "icelandic", "tamoul": "tamil", "télougou": "telugu", "flamand": "dutch",
+}  # French names too: French trackers present releases in French
 
 
 def _lang(word: str) -> str | None:
@@ -119,8 +126,20 @@ def _langs_in(text: str) -> list[str]:
     return out
 
 
+def _only_forced(text: str) -> bool:
+    """A forced subtitle only (signs and foreign dialogue), not full ones: "Français [Forcés]", not "(forced), (full)"."""
+    return bool(re.search(r"(?i)forc", text)) and not re.search(r"(?i)full|complet|intégr|integr|sdh|malentendant", text)
+
+
+_AUDIO_HEAD = r"audio|langues?|langue\(s\)|pistes? audio"
+_SUBS_HEAD = r"text|subtitles?|sous[ -]?titres?(?:\(s\))?|ss[ .-]?titres?"
+
+
 def parse_nfo(text: str) -> tiers.Streams | None:
-    """Audio and subtitle languages an NFO lists, or None when it lists none."""
+    """Audio and subtitle languages an NFO lists, or None when it lists none. Also reads the presentations French
+    trackers show: a "Langues" or "Sous-titres" heading then one track per line ("Anglais (États-Unis) [E-AC-3 5.1]",
+    "Français | Text/SRT (Complets)"), and numbered lines ("AUDIO 1....: Anglais DTS", "Ss TITRE 2...: Francais SRT").
+    Forced subtitles do not count."""
     audio: list[str] = []
     subs: list[str] = []
     section = None
@@ -128,15 +147,24 @@ def parse_nfo(text: str) -> tiers.Streams | None:
         s = line.strip().strip("│║|*:#=-").strip()
         if not s:
             continue
-        head = re.match(r"(?i)^(audio|text|subtitles?|sous[ -]?titres?|video|general|menu|chapters?)(?:\s*#\s*\d+)?\s*$", s)
+        head = re.match(rf"(?i)^({_AUDIO_HEAD}|{_SUBS_HEAD}|video|vidéo|general|menu|chapters?)(?:\s*#\s*\d+)?\s*$", s)
         if head:
             word = head.group(1).lower()
-            section = "audio" if word == "audio" else "subs" if word.startswith(("text", "sub", "sous")) else None
+            section = "audio" if re.fullmatch(_AUDIO_HEAD, word) else "subs" if re.fullmatch(_SUBS_HEAD, word) else None
             continue
-        kv = re.match(r"(?i)^([A-Za-zéèô()\s/-]+?)\s*[:.]{1,}\s*(.+)$", s)
+        # a track named first ("Anglais (États-Unis) [E-AC-3]"), not a "key : value" line ("ID : 2" is no Indonesian)
+        first = re.match(r"([^\W\d_]{4,}(?: french)?)(?!\s*(?:[:=]|\.{2,}))", s, re.IGNORECASE)
+        track = _lang(first.group(1)) if section and first else None
+        if track:  # a track of the section, named first
+            if section == "audio" and track not in audio:
+                audio.append(track)
+            elif section == "subs" and track not in subs and not _only_forced(s):
+                subs.append(track)
+            continue
+        kv = re.match(r"(?i)^([A-Za-zéèô()\s/0-9-]+?)\s*(?:[:.]+|=)\s*(.+)$", s)
         if not kv:
             continue
-        key, value = kv.group(1).strip().lower(), kv.group(2).strip()
+        key, value = re.sub(r"\s*\d+$", "", kv.group(1).strip().lower()), kv.group(2).strip()
         if key in ("language", "langue") and section:
             lang = _lang(value.split(" ")[0]) or _lang(value)
             if lang:
@@ -145,7 +173,9 @@ def parse_nfo(text: str) -> tiers.Streams | None:
             for lang in _langs_in(value):
                 if lang not in audio:
                     audio.append(lang)
-        elif re.fullmatch(r"(sous[ -]?titres?(?:\(s\))?|subtitles?|subs?|st)", key):
+        elif re.fullmatch(r"((?:included |embedded )?(?:sous[ -]?titres?(?:\(s\))?|subtitles?|subs?)(?: included| inclus)?|st|ss[ .-]?titres?)", key):
+            if _only_forced(value) and not re.search(r"[,/;|]", value):
+                continue  # one forced track
             for lang in _langs_in(value):
                 if lang not in subs:
                     subs.append(lang)

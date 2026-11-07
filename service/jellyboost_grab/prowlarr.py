@@ -28,6 +28,7 @@ class Prowlarr:
         self._key: str | None = None
         self._lock = threading.Lock()
         self._last: float | None = None
+        self._indexers: tuple[float, list] | None = None
 
     @property
     def key(self) -> str:
@@ -46,6 +47,29 @@ class Prowlarr:
             raise ClientError(f"prowlarr {path.split('?')[0]}: HTTP {e.code}") from e
         except (urllib.error.URLError, TimeoutError, OSError, ValueError) as e:
             raise ClientError(f"prowlarr {path.split('?')[0]}: {e}") from e
+
+    def indexer_field(self, indexer: str, field: str, ttl: float = 600) -> str | None:
+        """A setting of a Prowlarr indexer (by definition or name, e.g. PrivateTracker's "apikey"), read from Prowlarr's
+        indexer list at most every `ttl` seconds; None when Prowlarr has none, hides it, or cannot be reached."""
+        now = self._clock()
+        if self._indexers is None or now - self._indexers[0] > ttl:
+            try:
+                got = self._get("indexer")
+            except ClientError as e:
+                log.info("indexer list: %s", e)
+                got = None
+            self._indexers = (now, got if isinstance(got, list) else [])
+        want = indexer.strip().lower()
+        for x in self._indexers[1]:
+            if want not in ((x.get("definitionName") or "").lower(), (x.get("name") or "").lower()):
+                continue
+            for f in x.get("fields") or []:
+                name = (f.get("name") or "").lower()
+                value = f.get("value")
+                if (name == field.lower() or name.endswith("." + field.lower())) and isinstance(value, str) \
+                        and value.strip() and set(value.strip()) != {"*"}:
+                    return value.strip()
+        return None
 
     def ping(self) -> bool:
         try:

@@ -42,6 +42,8 @@ class Conf:
     nfo_reads: bool = True            # read NFOs through Deluge (NFO-only torrents)
     probe_reads: bool = True          # read the first 20 MB when nothing else tells
     max_torrent_reads: int = 8
+    page_reads: bool = True           # read the tracker's release page of the best candidates (trackers.py)
+    max_page_reads: int = 8
     max_nfo_reads: int = 5
     max_probes: int = 3
     probe_bytes: int = 20 * 1024 * 1024
@@ -72,6 +74,7 @@ class Conf:
     # ---- private trackers (ratio): a public release wins at equal quality, upgrades take checked single releases only,
     # and what is downloaded from them seeds at least until either minimum is reached, then until Deluge's queue stops it
     private_indexers: str = "PrivateTracker"  # comma-separated Prowlarr indexer names
+    private_tracker_api_key: str = ""          # PrivateTracker's API key for its release pages, set on the dashboard; empty: Prowlarr's
     private_seed_ratio: float = 1.0
     private_seed_hours: float = 72
     seed_min_free_gb: float = 50      # below this on the downloads disk, the oldest seeds past their minimum go first
