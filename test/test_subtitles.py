@@ -95,7 +95,7 @@ def zipped(name, data=b"1\n00:00:01,000 --> 00:00:02,000\nHalo\n"):
 
 
 SUBDL = {"status": True, "subtitles": [
-    {"name": "SUBDL::a.zip", "url": "/subtitle/1-2.zip", "language": "ID", "releases": ["A.Couple.of.Lies.S01E01.1080p.WEB.h264-GRACE"]},
+    {"name": "SUBDL::a.zip", "url": "/subtitle/1-2.zip?api_key=s3cret", "language": "ID", "releases": ["A.Couple.of.Lies.S01E01.1080p.WEB.h264-GRACE"]},
     {"name": "b", "url": "/subtitle/3-4.zip", "language": "ID", "releases": ["Other.720p"], "ai_translated": True},
     {"name": "c", "url": "/subtitle/5-6.zip", "language": "ID", "full_season": True, "releases": ["Pack"]},
     {"name": "d", "url": "/subtitle/7-8.zip", "language": "EN", "releases": ["x"]},
@@ -121,7 +121,8 @@ class SubdlClient(unittest.TestCase):
     def test_search_an_episode(self):
         http = FakeSubdl()
         got = subtitles.Subdl("s3cret", http=http).search({"kind": "series", "tmdb_id": 10, "season": 1, "episode": 1}, "id", "h")
-        self.assertEqual([c["url"] for c in got], ["/subtitle/1-2.zip", "/subtitle/3-4.zip"])  # no season pack, no other language
+        self.assertEqual([c["url"] for c in got], ["/subtitle/1-2.zip?api_key=s3cret", "/subtitle/3-4.zip"])  # no pack, no other language
+        self.assertEqual(got[0]["key"], "subdl:/subtitle/1-2.zip")  # the key the link carries is never stored
         self.assertTrue(got[1]["machine"])
         for part in ("api_key=s3cret", "languages=ID", "type=tv", "tmdb_id=10", "season_number=1", "episode_number=1"):
             self.assertIn(part, http.calls[0])
@@ -223,6 +224,13 @@ class Donors(unittest.TestCase):
         self.assertTrue(path.endswith(".id.srt"))
         # GRACE's release name matches both OpenSubtitles' 22 and Subdl's first: either is right, a machine one never
         self.assertNotIn("3-4", release)
+
+    def test_the_subdl_key_is_stored_nowhere(self):
+        api = FakeApi(search={"data": []})
+        s, out = self.search(api=api, subdl=FakeSubdl())
+        s.grab_donor(out["id"], [self.ids[(1, 1)]])
+        dump = json.dumps([self.store.q(f"SELECT * FROM {t}") for t in ("searches", "downloads", "events", "kv", "blocklist")])
+        self.assertNotIn("s3cret", dump)
 
     def test_a_site_out_of_quota_leaves_the_others(self):
         api = FakeApi(download=ClientError("api.opensubtitles.com download: HTTP 406: b'quota'"))

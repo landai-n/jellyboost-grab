@@ -202,13 +202,17 @@ class Subdl(Provider):
             if not x.get("url") or x.get("full_season") or (x.get("language") or "").upper() != language.upper():
                 continue
             releases = [r for r in (x.get("releases") or []) if r] or [x.get("release_name") or x.get("name")]
-            out.append({"key": f"subdl:{x['url']}", "provider": self.name, "url": x["url"], "language": language,
+            # the link carries the account's key in its query string: never in the key, which is stored and logged
+            out.append({"key": "subdl:" + x["url"].split("?", 1)[0], "provider": self.name, "url": x["url"], "language": language,
                         "release": releases[0], "releases": releases, "hashMatch": False,
                         "machine": bool(x.get("ai_translated")), "downloads": 0, "hi": bool(x.get("hi"))})
         return out
 
     def fetch(self, cand: dict) -> tuple[bytes, str]:
-        return unpack(self.http("GET", urllib.parse.urljoin(self.DL, cand["url"]), {"User-Agent": USER_AGENT}))
+        try:
+            return unpack(self.http("GET", urllib.parse.urljoin(self.DL, cand["url"]), {"User-Agent": USER_AGENT}))
+        except ClientError as e:
+            raise ClientError(re.sub(r"api_key=[^&\s'\"]+", "api_key=…", str(e).replace(self.key, "…"))) from None
 
 
 def providers(conf) -> list[Provider]:

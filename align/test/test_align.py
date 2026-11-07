@@ -196,6 +196,44 @@ class Pure(unittest.TestCase):
         finally:
             shutil.rmtree(d)
 
+    def test_the_reference_is_the_fullest_subtitle_never_a_forced_one(self):
+        # Mockingjay (LiHDL): FR Forced first, then FR Full, ENG Full, ENG SDH; an Indonesian candidate
+        info = {"streams": [
+            {"codec_type": "video"},
+            {"codec_type": "subtitle", "codec_name": "subrip", "tags": {"language": "fre", "title": "FR Forced : SRT"}},
+            {"codec_type": "subtitle", "codec_name": "subrip", "tags": {"language": "fre", "title": "FR Full : SRT"}},
+            {"codec_type": "subtitle", "codec_name": "subrip", "tags": {"language": "eng"}, "disposition": {"forced": 1}},
+            {"codec_type": "subtitle", "codec_name": "subrip", "tags": {"language": "eng", "title": "ENG Full : SRT"}},
+            {"codec_type": "subtitle", "codec_name": "hdmv_pgs_subtitle", "tags": {"language": "eng"}}]}
+        counts = {0: 12, 1: 1400, 2: 10, 3: 1372}
+        extracted = []
+        d = tempfile.mkdtemp()
+
+        def extract(path, n, out):
+            extracted.append(n)
+            subs.write_srt([{"start": i * 2.0, "end": i * 2.0 + 1, "text": "x"} for i in range(counts[n])], out)
+        probe, ext = media.probe, media.extract_sub
+        media.probe, media.extract_sub = (lambda path: info), extract
+        try:
+            lines, path = subs.own_subtitle("film.mkv", d, "indonesian")
+            self.assertEqual((len(lines), sorted(extracted)), (1400, [1, 3]))  # no forced one is even read
+            self.assertEqual(subs.own_subtitle("film.mkv", d, "french")[0].__len__(), 1372)
+        finally:
+            media.probe, media.extract_sub = probe, ext
+            shutil.rmtree(d)
+        self.assertEqual(media.find_text_sub(info, "english"), 3)
+
+    def test_credits_and_adverts_are_left_out_of_the_line_up(self):
+        lines = [{"start": 20, "end": 50, "text": "Lebah Ganteng\nhttp://www.lebahku.com"},
+                 {"start": 54, "end": 57, "text": "Mulai dari yang sederhana."},
+                 {"start": 60, "end": 62, "text": "Diterjemahkan oleh Budi"},
+                 {"start": 70, "end": 72, "text": "Stand by me."},
+                 {"start": 80, "end": 82, "text": "Subtitles by OpenSubtitles"},
+                 {"start": 90, "end": 92, "text": "Sous-titrage par XYZ"},
+                 {"start": 99, "end": 100, "text": "We are going by the river, Katniss."}]
+        kept = [x["text"] for x in subs.drop_credits(lines)]
+        self.assertEqual(kept, ["Mulai dari yang sederhana.", "Stand by me.", "We are going by the river, Katniss."])
+
     def test_thresholds_override(self):
         os.environ["ARR_ALIGN_THRESHOLDS"] = '{"flat_tolerance_s": 0.01}'
         try:

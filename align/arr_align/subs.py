@@ -85,16 +85,32 @@ def load_sub(path: str, work: str, lang: str | None = None) -> tuple[list[dict],
 
 
 def own_subtitle(video: str, work: str, exclude_lang: str | None) -> tuple[list[dict], str] | None:
-    """The file's own text subtitle (embedded) in another language than the candidate's."""
+    """The file's own text subtitle (embedded) in another language than the candidate's: the fullest one, never a
+    forced one. A forced subtitle carries only the foreign lines: lined up against it, a full subtitle is cut into
+    hundreds of pieces (a file whose first track was "FR Forced" failed every candidate so)."""
     info = media.probe(video)
+    best = None
     for s in media.streams(info, "subtitle"):
-        if s["codec"] in media.TEXT_SUBS and (not exclude_lang or s["lang"] != media.lang3(exclude_lang)):
-            out = os.path.join(work, f"own-{s['n']}.srt")
-            media.extract_sub(video, s["n"], out)
-            lines = parse_srt(out)
-            if lines:
-                return lines, out
-    return None
+        if s["codec"] not in media.TEXT_SUBS or media.is_forced(s) or (exclude_lang and s["lang"] == media.lang3(exclude_lang)):
+            continue
+        out = os.path.join(work, f"own-{s['n']}.srt")
+        media.extract_sub(video, s["n"], out)
+        lines = parse_srt(out)
+        if lines and (best is None or len(lines) > len(best[0])):
+            best = (lines, out)
+    return best
+
+
+# lines that are no dialogue: the uploader's or translator's credits and sites, often over the first and last seconds
+_CREDIT = re.compile(r"(?i)(https?://|www\.|\.(com|net|org|id|me|tv|xyz|info|site)\b|\b(subtitl\w*|subs|re-?sync\w*|"
+                     r"sync\w*|translat\w*|diterjemahkan|alih ?bahasa|penerjemah\w*|sous-titr\w*|tradu\w*|"
+                     r"opensubtitles|subscene|subdl|ripped)\b.*\b(by|oleh|par)\b|\b(by|oleh|par)\b.*\b(subtitl|sync|"
+                     r"translat|terjemah|sous-titr|tradu)\w*)")
+
+
+def drop_credits(lines: list[dict]) -> list[dict]:
+    """The lines without the uploader's credits and adverts: they are no dialogue, so they only mislead a line-up."""
+    return [x for x in lines if not _CREDIT.search(x.get("text") or "")]
 
 
 # ------------------------------------------------------------------ speech
@@ -309,6 +325,10 @@ def subs_align(video: str, sub: str, out: str, T: dict, ref: str | None = None, 
         info = media.probe(video)
         dur = media.duration(info)
         cand, cand_srt = load_sub(sub, work, lang)
+        kept = drop_credits(cand)
+        if 0 < len(kept) < len(cand):  # line up the dialogue only
+            cand, cand_srt = kept, os.path.join(work, "candidate.srt")
+            write_srt(cand, cand_srt)
         own = None
         ref_lines = None
         if ref:

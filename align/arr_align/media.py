@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 
 import numpy as np
@@ -74,7 +75,8 @@ def streams(info: dict, kind: str) -> list[dict]:
     for s in info.get("streams", []):
         if s.get("codec_type") == kind:
             out.append({"n": len(out), "index": s.get("index"), "lang": lang3((s.get("tags") or {}).get("language")),
-                        "codec": s.get("codec_name"), "channels": s.get("channels"), "title": (s.get("tags") or {}).get("title")})
+                        "codec": s.get("codec_name"), "channels": s.get("channels"), "title": (s.get("tags") or {}).get("title"),
+                        "forced": bool((s.get("disposition") or {}).get("forced"))})
     return out
 
 
@@ -92,12 +94,17 @@ def find_audio(info: dict, lang: str | None) -> int | None:
     return hit
 
 
+def is_forced(s: dict) -> bool:
+    """A forced subtitle (only the foreign lines): flagged so, or titled so ("FR Forced", "Forcés")."""
+    return bool(s.get("forced")) or bool(re.search(r"(?i)forc", s.get("title") or ""))
+
+
 def find_text_sub(info: dict, lang: str) -> int | None:
     """s:N of the subtitle in `lang` to take from a release: a text one, not forced (a forced subtitle only
     carries the foreign lines). None when there is none."""
     want = lang3(lang)
     text = [s for s in streams(info, "subtitle") if s["lang"] == want and s["codec"] in TEXT_SUBS]
-    full = [s for s in text if "forced" not in (s["title"] or "").lower()]
+    full = [s for s in text if not is_forced(s)]
     return full[0]["n"] if full else None
 
 
