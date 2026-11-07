@@ -90,6 +90,22 @@ def _size(text: str) -> int:
     return int(float(m.group(1)) * _UNITS.get(unit[0] if unit != "bytes" else "b", 1))
 
 
+def _first(v):
+    """The API gives a file's name and size as ["x"] or as {"0": "x"}."""
+    if isinstance(v, list):
+        return v[0] if v else None
+    if isinstance(v, dict):
+        return next(iter(v.values()), None)
+    return v
+
+
+def _int(v) -> int:
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return 0
+
+
 class Connector:
     name = ""
     indexers: tuple[str, ...] = ()      # Prowlarr indexer names, lower-case
@@ -124,8 +140,9 @@ class JsonApi(Connector):
         files = None
         try:
             f = json.loads(fetch(f"{self.api}/f.php?id={tid}"))
-            files = [{"path": (x.get("name") or [""])[0], "size": int((x.get("size") or [0])[0])}
+            files = [{"path": str(_first(x.get("name")) or ""), "size": _int(_first(x.get("size")))}
                      for x in f if isinstance(x, dict)] if isinstance(f, list) else None
+            files = [x for x in files or [] if x["path"]] or None
         except (ClientError, ValueError) as e:
             log.debug("PUB files %s: %s", tid, e)
         descr = t.get("descr") or ""

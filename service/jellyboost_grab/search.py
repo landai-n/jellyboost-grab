@@ -366,10 +366,16 @@ class Searcher:
                 except (prowlarr_mod.ClientError, ValueError) as e:
                     log.info("page of %s on %s: %s", c.raw.get("title"), conn.name, e)
                     continue
+                except Exception:  # noqa: BLE001 - a page the connector cannot read never fails the search
+                    log.warning("page of %s on %s: unreadable", c.raw.get("title"), conn.name, exc_info=True)
+                    continue
                 if page is None:
                     continue
                 self.store.torrent_put(c.key, page=page.to_dict())
-            choose.apply_page(c, page)
+            try:
+                choose.apply_page(c, page)
+            except Exception:  # noqa: BLE001
+                log.warning("page of %s on %s: not applied", c.raw.get("title"), conn.name, exc_info=True)
 
     def _read_nfos(self, ranked: list[Candidate], bytes_by_key: dict[str, bytes]) -> None:
         reads = 0

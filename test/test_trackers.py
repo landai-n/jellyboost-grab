@@ -68,6 +68,15 @@ class Connectors(unittest.TestCase):
         self.assertEqual(len(page.files), 2)
         self.assertIsNone(trackers.JsonApi().page({"indexer": "PublicTracker", "infoUrl": None}, PUB_WEB))
 
+    def test_pirate_bay_file_lists_in_either_shape(self):
+        # the API gives a file's name and size as ["x"] or as {"0": "x"}, the size as text
+        web = FakeWeb({"https://api.public-tracker.example/t.php?id=13835737": json.dumps({"name": "The.Hunger.Games.Mockingjay.Part.2.2015.1080p.BluRay.x264-JYK",
+                                                                            "descr": ""}).encode(),
+                       "https://api.public-tracker.example/f.php?id=13835737": fixture("pub1-f-13835737.json")})
+        page = trackers.JsonApi().page({"indexer": "PublicTracker", "infoUrl": "https://public-tracker.example/description.php?id=13835737"}, web)
+        self.assertEqual(page.files[1], {"path": "Subs/English.srt", "size": 98178})
+        self.assertEqual(meta.sidecar_subs(page.files), ["english", "spanish"])
+
     def test_pub2_file_list(self):
         web = FakeWeb({"https://public-tracker2.example/view/936153": fixture("pub2-936153.html")})
         page = trackers.FileListPage().page({"indexer": "PublicTracker2", "infoUrl": "https://public-tracker2.example/view/936153"}, web)
@@ -248,6 +257,15 @@ class Search(unittest.TestCase):
         s.decide(self.tid, 1, 1, reason="missing")
         s.decide(self.tid, 1, 1, reason="missing", reuse=False)
         self.assertEqual(len([u for u in self.web.calls if "t.php" in u]), 1)
+
+    def test_a_connector_that_breaks_never_fails_the_search(self):
+        class Broken(trackers.JsonApi):
+            def page(self, result, fetch):
+                raise KeyError(0)
+        s, _ = searcher(self.store, self.results, fetch_page=self.web, connectors=(Broken(),))
+        out = s.decide(self.tid, 1, 1, reason="missing")
+        self.assertNotEqual(out["outcome"], "error")
+        self.assertIsNone(self.candidate(out)["nfo"])
 
     def test_a_tracker_that_fails_changes_nothing(self):
         s, _ = searcher(self.store, self.results, fetch_page=FakeWeb({}))
