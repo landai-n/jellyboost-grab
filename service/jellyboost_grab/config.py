@@ -67,6 +67,12 @@ class Conf:
     # ---- subtitles (combine.dub_plan too): a donor's subtitle in a missing language, lined up by the same worker
     # (subs-align), is written next to the file as <name>.<lang>.srt
     combine_subs: bool = False
+    # OpenSubtitles (subtitles.py), a source of subtitle donors before releases; set on the dashboard
+    opensubtitles_api_key: str = ""
+    opensubtitles_username: str = ""
+    opensubtitles_password: str = ""
+    subdl_api_key: str = ""
+    max_subtitle_tries: int = 3       # subtitles from the sites tried per missing language, best first
     combine_dir: str = "/downloads/jellyboost-grab/combine"   # merged files are written here; jobs/ inside
     align_hours: float = 6            # a job not answered in this time fails
 

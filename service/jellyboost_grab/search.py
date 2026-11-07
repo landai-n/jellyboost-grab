@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import re
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
@@ -16,6 +18,7 @@ from . import tiers
 from . import choose, combine, meta, trackers
 from . import estimate as est
 from . import prowlarr as prowlarr_mod
+from . import subtitles as subtitles_mod
 from .choose import Candidate, Target
 from .release import MULTI, VF, norm, parse
 
@@ -57,12 +60,13 @@ def is_dry_run(exc: BaseException) -> bool:
 
 class Searcher:
     def __init__(self, conf, store, prowlarr, nfo_reader, downloads, fetch_torrent=None, clock=None,
-                 results_ttl: float = 600, fetch_page=None, connectors=None, monotonic=None):
+                 results_ttl: float = 600, fetch_page=None, connectors=None, monotonic=None, subtitles=None):
         self.conf, self.store, self.prowlarr, self.nfo, self.downloads = conf, store, prowlarr, nfo_reader, downloads
         self._fetch = fetch_torrent or prowlarr_mod.torrent_bytes
         self._fetch_page = fetch_page or trackers.http_get
         self._connectors = trackers.CONNECTORS if connectors is None else connectors
         self._monotonic = monotonic or time.monotonic
+        self._subtitles = subtitles or (lambda: subtitles_mod.providers(self.conf))  # the subtitle sites set up
         self._clock = clock or utcnow
         self._ttl = results_ttl
         self._cache: dict[tuple, tuple[datetime, list[dict]]] = {}
@@ -218,9 +222,10 @@ class Searcher:
         out: dict = {"counts": {"results": len(results), "viable": len(viable), "rejected": _count_rejected(ranked)}}
         if not viable:
             out.update(outcome="no-results", candidates=[c.to_dict() for c in ranked[:TOP]], pick=None, queue=[])
-            if spare and cur_tier is not None:  # only no better releases left, measured: still donors
-                out["outcome"] = "nothing-better"
+            if cur_tier is not None:  # no release for it, but donors: measured ones left, or OpenSubtitles
                 self._dub_plan(out, current, spare, target, season_search)
+                if "dubPlan" in out:
+                    out["outcome"] = "nothing-better"
             return out
         whole = list(viable)  # before the upgrade filter: a release no better alone may still be a base or a donor
         group = (self._season_group(title["id"], target.season, ep_row["id"])
@@ -324,6 +329,15 @@ class Searcher:
         # never a private tracker's release: its picture is the reason to download it, not one audio track (and ratio)
         donors = [c for c in whole if not self.conf.private(c.raw.get("indexer"))]
         dp = combine.dub_plan(current, donors, target.original_language)
+        # a subtitle from a subtitle site comes before any release downloaded for one: picked when the donor starts
+        if "subs" in self.conf.donor_tracks() and self._subtitles():
+            wanted = combine.useful_subs(current, target.original_language)
+            if wanted:
+                dp = dp or {"currentFileId": current.get("id"), "currentTier": current.get("tier"), "donors": [],
+                            "tried": []}
+                dp["donors"] = [{"key": f"subtitles:{lang}", "title": f"Subtitle sites ({lang})", "source": "subtitles",
+                                 "track": "subs", "language": lang, "reachesTier": tier, "reachesLabel": tiers.label(tier)}
+                                for lang, tier in sorted(wanted, key=lambda w: w[1])] + dp["donors"]
         if dp:
             out["dubPlan"] = dp
 
@@ -473,6 +487,11 @@ class Searcher:
             spare = keys & set(self.store.measured_rejects(s["title_id"]))
             if donor["key"] in tried or (keys & blocked and not spare):  # a donor that failed (no better ones stay)
                 continue
+            if donor.get("source") in ("subtitles", "opensubtitles"):  # 1.10.0 named it opensubtitles
+                got = self._subtitle_donor(s, d, plan, donor, title, episode_ids, tried, blocked)
+                if got:
+                    return got
+                continue
             tried.append(donor["key"])
             self.store.update("searches", search_id, {"decision": d})
             try:
@@ -487,6 +506,80 @@ class Searcher:
                                                          "fileId": plan.get("currentFileId"),
                                                          "reachesTier": donor["reachesTier"]}))
             return {"downloadId": did, "track": track, "language": donor["language"]}
+        return None
+
+    def _subtitle_donor(self, s: dict, d: dict, plan: dict, donor: dict, title: dict, episode_ids: list[int],
+                        tried: list, blocked: set[str]) -> dict | None:
+        """The next subtitle in the donor's language for the file in the library, from the subtitle sites set up
+        (subtitles.py; their candidates ranked together), saved as a ready donor (a 'completed' download whose file is
+        that subtitle) for dubbing.py to line up and check. None when none is left: up to max_subtitle_tries per
+        language, then the plan's releases. A site whose quota is used up is left for the rest of the request."""
+        lang = donor["language"]
+        current = self.store.get("files", plan.get("currentFileId")) if plan.get("currentFileId") else None
+        sites = self._subtitles()
+        code = subtitles_mod.lang2(lang)
+        prefix = f"subtitles:{lang}:"
+        done = [k[len(prefix):] for k in tried if k.startswith(prefix)]
+        if not current or not sites or not code or len(done) >= self.conf.max_subtitle_tries:
+            tried.append(donor["key"])
+            self.store.update("searches", s["id"], {"decision": d})
+            return None
+        ep = self.store.get("episodes", episode_ids[0]) if episode_ids else None
+        ids = {"kind": title["kind"], "tmdb_id": title.get("tmdb_id"), "season": ep and ep["season"],
+               "episode": ep and ep["episode"]}
+        moviehash = subtitles_mod.file_hash(current["path"])
+        by_site, cands = {}, []
+        for site in sites:
+            if f"{prefix}exhausted:{site.name}" in tried:
+                continue
+            by_site[site.name] = site
+            try:
+                cands += site.search(ids, code, moviehash)
+            except (prowlarr_mod.ClientError, ValueError) as e:
+                log.info("%s search for %s (%s): %s", site.name, title.get("name"), lang, e)
+        skip = set(done) | {k for k in blocked}
+        for cand in subtitles_mod.rank(cands, current.get("scene_name"), skip=skip):
+            if norm(f"{cand['provider']} {cand['key']}") in blocked:
+                continue
+            site = by_site.get(cand["provider"])
+            if site is None:  # out of quota since
+                continue
+            tried.append(prefix + cand["key"])
+            self.store.update("searches", s["id"], {"decision": d})
+            try:
+                data, ext = site.fetch(cand)
+            except (prowlarr_mod.ClientError, ValueError) as e:
+                log.info("%s download %s: %s", site.name, cand["key"], e)
+                if re.search(r"HTTP (406|429)|quota|limit", str(e), re.IGNORECASE):  # the day's downloads are used up
+                    tried.append(f"{prefix}exhausted:{site.name}")
+                    by_site.pop(site.name, None)
+                if len(done) + 1 >= self.conf.max_subtitle_tries:
+                    break
+                done.append(cand["key"])
+                continue
+            if self.conf.dry_run:
+                return None
+            release = {"title": f"{site.name} {cand['key']}", "release": cand.get("release"),
+                       "hashMatch": cand.get("hashMatch"), "indexer": site.name}
+            did = self.store.insert("downloads", {"title_id": title["id"], "episode_ids": episode_ids,
+                                                  "search_id": s["id"], "purpose": "donor", "release": release,
+                                                  "indexer": site.name, "state": "completed", "progress": 1.0,
+                                                  "size": len(data), "added_at": self._now(), "finished_at": self._now()})
+            work = os.path.join(self.conf.combine_dir, str(did))
+            os.makedirs(work, exist_ok=True)
+            path = os.path.join(work, f"{site.name.lower()}-{did}.{code}.{ext}")
+            with open(path, "wb") as f:
+                f.write(data)
+            self.store.kv_put(f"dl:{did}:files", json.dumps([{"path": path, "size": len(data), "kind": "sub"}]))
+            self.store.kv_put(f"dub:{did}", json.dumps({"track": "subs", "language": lang, "fileId": current["id"],
+                                                         "reachesTier": donor["reachesTier"], "source": site.name}))
+            self.store.event("subtitle-found", title["id"], current.get("episode_id"), did, language=lang,
+                             provider=site.name, release=cand.get("release"), hashMatch=cand.get("hashMatch"))
+            log.info("%s: %s subtitles (%s) for %s", site.name, lang,
+                     "made for this file" if cand.get("hashMatch") else cand.get("release"), current["path"])
+            return {"downloadId": did, "track": "subs", "language": lang}
+        tried.append(donor["key"])
+        self.store.update("searches", s["id"], {"decision": d})
         return None
 
     def grab(self, search_id: int) -> dict | None:

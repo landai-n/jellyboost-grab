@@ -46,6 +46,17 @@ SETTINGS = [
             "When a better version is asked for and no single release is better, download a release that has the "
             "missing subtitles (a subtitle language of the tiers), line them up with the file and save them next to it. "
             "They are kept only if their timing checks out against the film's speech."),
+    Setting("opensubtitles_api_key", "opensubtitlesApiKey", "upgrades", "OpenSubtitles API key",
+            "With Add missing subtitles on, a missing subtitle language is looked for on the subtitle sites set up here "
+            "(a subtitle made for this very file first), before any release is downloaded for it. The key of an API "
+            "consumer of your opensubtitles.com account.", secret=True),
+    Setting("opensubtitles_username", "opensubtitlesUsername", "upgrades", "OpenSubtitles user name",
+            "The opensubtitles.com account the downloads count against (its daily quota)."),
+    Setting("opensubtitles_password", "opensubtitlesPassword", "upgrades", "OpenSubtitles password",
+            "The password of that account.", secret=True),
+    Setting("subdl_api_key", "subdlApiKey", "upgrades", "Subdl API key",
+            "Subdl is searched along with OpenSubtitles for a missing subtitle language (it has many Indonesian, "
+            "Arabic and Asian subtitles). The key of your subdl.com account (free).", secret=True),
     Setting("private_indexers", "privateIndexers", "private", "Private trackers",
             "Prowlarr indexers with a ratio to keep, comma-separated. At equal quality a public release wins; an upgrade "
             "takes only a checked single release from them, never a season pack."),
