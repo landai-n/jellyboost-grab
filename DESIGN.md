@@ -141,7 +141,7 @@ When no single release reaches the household's required tier, jellyboost-grab bu
   - The layout stays as today, so Jellyfin sees no change: `series/<Title>/Season N/<release name>.mkv` and `movies/<Title> (<year>)/…`. Sidecar subtitles come along.
   - Jellyfin is then asked to scan that folder only.
 - **Upgrades:** the walk, as today, now without a detour through the arrs. It runs on request, and also **automatically after an import that lands below the required tier.** It also runs when a household member adds a language, which raises the required tier.
-- **Stall watchdog:** as today (dead, stalled or too slow, with the outage pauses). It now acts on jellyboost-grab's own downloads only.
+- **Stall watchdog:** as today (dead, stalled or too slow, with the outage pauses). It now acts on jellyboost-grab's own downloads only. A missing item's download that is the only release left is **held**, not removed (1.13.0): it stays in Deluge, since its seeders may come back and peers behind routers reach us only on their next tracker announce (up to an hour), and it uses no download slot. Every hour the scheduler searches again; the first other release that brings all its episodes starts, and then the held one is removed and blocklisted. It is no longer held once it downloads well again. Before this, 90 Day Fiancé S06 (one release on PublicTracker) was removed and blocklisted after an hour without seeders, leaving nothing to download. Upgrades are removed as before: the file they would replace is there.
 - **Removing and archiving:** a file is deleted only when Jellyboost asks (prune) or when a measured better file replaces it. Archive and restore use the same API.
 
 ## Watching while it downloads

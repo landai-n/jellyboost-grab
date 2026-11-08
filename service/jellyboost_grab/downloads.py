@@ -26,6 +26,7 @@ SUB_EXT = {"srt", "ass", "ssa", "vtt", "sup", "sub", "idx"}
 ACTIVE = "Downloading"
 METADATA = "Downloading Metadata"
 FINAL = ("imported", "rejected", "failed", "removed")
+HOLD = "dl:{}:holding"  # kv: a stalled download kept for want of another release (Downloads._hold)
 ORPHAN_AGE = 3600  # s: a torrent with our label and no download is removed after this
 MAX_RECHECKS = 3  # a finished torrent whose files aren't on disk
 ALREADY_IN_SESSION = re.compile(r"already in session \(([0-9a-fA-F]{40})\)")
@@ -572,6 +573,8 @@ class Downloads:
             row["last_done"], row["seen"] = done, now_ts
             self._stall_put(did, row)
             why = verdict(self.conf, row, t, now_ts) if healthy else None
+            if healthy and not why:
+                self._revived(did, t.get("name") or r["info_hash"])  # judged fine again: held no more
             if why:
                 act = self._act(r, t, why)
                 if act:
@@ -590,6 +593,9 @@ class Downloads:
                 log.warning("%s: %s, but %d releases were already replaced; leaving it", name, why, n)
                 self.store.kv_put(flag, "1")
             return None
+        if row.get("purpose") == "missing" and not self._alternative(row):
+            self._hold(row, name, why)
+            return None
         if self.conf.dry_run:
             log.info("[dry-run] %s: %s; would remove, blocklist and search again", name, why)
             return {"downloadId": did, "torrent": name, "reason": why, "dryRun": True}
@@ -599,6 +605,38 @@ class Downloads:
         self.store.x("DELETE FROM kv WHERE key=?", (f"stall:{did}",))
         log.info("%s: %s; removed, blocklisted (%d/%d)", name, why, n + 1, self.conf.max_replacements)
         return {"downloadId": did, "torrent": name, "reason": why}
+
+    # ---- held: stalled with no other release to try
+    def _alternative(self, row: dict) -> bool:
+        """Whether the download's search has another release to start: untried, not blocklisted, within max_attempts."""
+        s = self.store.get("searches", row["search_id"]) if row.get("search_id") else None
+        d = (s or {}).get("decision") or {}
+        tried = d.get("tried") or []
+        if len(tried) >= self.conf.max_attempts:
+            return False
+        mine = {k.lower() for k in block_keys(row)}
+        blocked = {k.lower() for k in self.store.blocked(row["title_id"])}
+        return any(e["key"] not in tried and e["key"].lower() not in mine | blocked for e in d.get("queue") or [])
+
+    def _hold(self, row: dict, name: str, why: str) -> None:
+        """A missing item's only release, stalled: kept in Deluge (its seeders may come back, and the swarm's peers
+        behind routers reach us only when they next ask their tracker), while the scheduler searches for another
+        release every HUNT_EVERY (Scheduler._hunt). Held downloads do not count against max_downloads."""
+        key = HOLD.format(row["id"])
+        if self.store.kv_get(key):
+            return
+        self.store.kv_put(key, json.dumps({"since": now(), "reason": why}))
+        self.store.event("holding", row["title_id"], None, row["id"], reason=why)
+        log.info("%s: %s, but no other release: kept, searching again for one", name, why)
+
+    def _revived(self, did: int, name: str) -> None:
+        if self.store.kv_get(HOLD.format(did)):
+            self.store.x("DELETE FROM kv WHERE key=?", (HOLD.format(did),))
+            log.info("%s: downloading again: no longer held", name)
+
+    def held(self) -> list[dict]:
+        return self.store.q("SELECT d.* FROM downloads d JOIN kv ON kv.key='dl:' || d.id || ':holding'"
+                            " WHERE d.state='downloading' ORDER BY d.id")
 
     # ---- probe the first bytes
     def probe_header(self, candidate, title: dict) -> tiers.Streams | None:

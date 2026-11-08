@@ -54,6 +54,13 @@ class FakeDownloads:
     def watch(self):
         return []
 
+    def held(self):
+        return self.store.q("SELECT d.* FROM downloads d JOIN kv ON kv.key='dl:' || d.id || ':holding'"
+                            " WHERE d.state='downloading' ORDER BY d.id")
+
+    def hold(self, did):
+        self.store.kv_put(f"dl:{did}:holding", '{"reason": "stalled: no progress for 60 min"}')
+
     def remove(self, download_id, blocklist, reason):
         self.store.update("downloads", download_id, {"state": "removed", "error": reason})
 
@@ -492,6 +499,44 @@ class Retry(Base):
         d = self.store.one("SELECT id FROM downloads")
         self.store.update("downloads", d["id"], {"state": "removed", "error": "stalled"})
         self.assertEqual(self.sched.tick()["retried"], 1)
+
+
+class Held(Base):
+    """A stalled download kept for want of another release (Downloads._hold)."""
+
+    def test_hunted_hourly_and_replaced_by_the_first_other_release(self):
+        self.build([self.movie_result(grp="ONE")])
+        tid = self.movie()
+        self.sched.tick()
+        first = self.store.one("SELECT id FROM downloads")["id"]
+        self.dl.hold(first)
+        self.sched.tick()  # searched again: still only the held release
+        self.assertEqual((self.prowlarr.calls, len(self.dl.started)), (2, 1))
+        self.prowlarr.results.append(self.movie_result(grp="TWO"))
+        self.clock.t += timedelta(minutes=30)
+        self.sched.tick()  # not yet: once an hour
+        self.assertEqual(self.prowlarr.calls, 2)
+        self.clock.t += timedelta(minutes=31)
+        self.sched.tick()
+        self.assertEqual((self.prowlarr.calls, [s[2] for s in self.dl.started]),
+                         (3, ["Movie.2000.1080p.BluRay.x264-ONE", "Movie.2000.1080p.BluRay.x264-TWO"]))
+        old = self.store.get("downloads", first)
+        self.assertEqual(old["state"], "removed")
+        self.assertIn("replaced by download", old["error"])
+        self.sched.tick()  # the replaced one is no 'next candidate' of its old search
+        self.assertEqual(len(self.dl.started), 2)
+        self.assertEqual(self.store.one("SELECT COUNT(*) n FROM downloads WHERE title_id=? AND state='downloading'",
+                                        (tid,))["n"], 1)
+
+    def test_held_download_uses_no_slot(self):
+        self.build([self.movie_result(name="Movie"), self.movie_result(name="Other")], max_downloads=1)
+        self.movie(name="Movie")
+        self.sched.tick()
+        self.assertEqual(len(self.dl.started), 1)
+        self.dl.hold(self.store.one("SELECT id FROM downloads")["id"])
+        self.movie(name="Other")
+        self.sched.tick()
+        self.assertEqual(len(self.dl.started), 2)
 
 
 class Importing(Base):

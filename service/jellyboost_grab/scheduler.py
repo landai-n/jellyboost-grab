@@ -7,12 +7,14 @@ better version was asked for (`schedule.upgrade_at`, or every file with Conf.aut
 searched once: it ends when that search finds nothing better, or when the file it brings is tier 1."""
 from __future__ import annotations
 
+import json
 import logging
 import threading
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from . import choose, tiers
+from .downloads import block_keys as dl_keys
 from .dubbing import item_keys
 from .release import parse
 from .search import aired, parse_time, utcnow
@@ -27,6 +29,7 @@ ACTIVE = ("queued", *RUNNING)                               # an item with one o
 RETRY = ("rejected", "failed")                              # these lead to the next candidate
 SEARCHES_PER_TICK = 10                                      # Prowlarr is slow (search_gap between queries)
 RETRY_WINDOW = timedelta(days=2)
+HUNT_EVERY = timedelta(hours=1)                             # a held download's search for another release
 
 
 @dataclass
@@ -73,6 +76,7 @@ class Scheduler:
             if self.dubber is not None:
                 self._step("dubs", self.dubber.step)
             self._step("retry", lambda: self._retry_dead(done))
+            self._step("hunt", lambda: self._hunt(done))
             self._step("due", lambda: self._start_due(done))
             self._step("housekeeping", self._housekeeping)
         finally:
@@ -142,6 +146,53 @@ class Scheduler:
                 self._backoff(items, s["outcome"] if s else "exhausted")
                 for tid, season, episode, _ep in items:
                     self.upgrade_done(tid, season, episode)  # no candidate left: the upgrade asked for is over
+
+    # ---- held downloads: stalled, no other release to try (Downloads._hold)
+    def _hunt(self, done: dict) -> None:
+        """Search again for a held download's items every HUNT_EVERY. The first other release bringing all of them
+        starts, and then the held one goes (blocklisted, as a stalled one); until then the held one keeps
+        downloading."""
+        held = getattr(self.downloads, "held", None)
+        for d in held() if held else []:
+            key = f"hunt:{d['id']}"
+            last = self.store.kv_get(key)
+            if last and self._now() - parse_time(last) < HUNT_EVERY:
+                continue
+            self.store.kv_put(key, self._iso(self._now()))
+            items = self._items_of(d)
+            if not self._still_needed(items):
+                continue
+            seasons = {season for _t, season, _e, _ep in items}
+            if len(seasons) != 1:
+                continue
+            season = seasons.pop()
+            if season == MOVIE:
+                where = (None, None)
+            else:
+                where = (season, items[0][2] if len(items) == 1 else None)
+            s = self.searcher.decide(d["title_id"], *where, reason="alternative")
+            done["searched"] += 1
+            dec = s.get("decision") or {}
+            mine = {k.lower() for k in dl_keys(d)}
+            need = set(d.get("episode_ids") or [])
+            queue = dec.get("queue") or []
+            # another release that brings every held episode (a single episode does not replace a held pack)
+            other = [e for e in queue if e["key"].lower() not in mine and need <= set(e.get("episodeIds") or [])]
+            if not other:
+                log.info("download %s held: still no other release", d["id"])
+                continue
+            tried = dec.setdefault("tried", [])
+            tried.extend(e["key"] for e in queue if e not in other and e["key"] not in tried)
+            self.store.update("searches", s["id"], {"decision": dec})
+            got = self.searcher.grab(s["id"])
+            if not got:
+                continue
+            done["started"] += 1
+            self.store.kv_put(f"retry:{d['id']}", 1)  # replaced here: not the next candidate of its old search
+            why = (json.loads(self.store.kv_get(f"dl:{d['id']}:holding") or "{}")).get("reason") or "stalled"
+            self.downloads.remove(d["id"], True, f"{why}; replaced by download {got['downloadId']}")
+            self._started(self._items_of({"title_id": d["title_id"], "episode_ids": got["episodeIds"]}), "downloading")
+            log.info("download %s held: replaced by download %s", d["id"], got["downloadId"])
 
     def _still_needed(self, items: list[tuple]) -> bool:
         for tid, season, episode, ep_id in items:
@@ -256,7 +307,9 @@ class Scheduler:
         return out
 
     def _running(self) -> int:
-        return self.store.one(f"SELECT COUNT(*) n FROM downloads WHERE state IN ({_in(RUNNING)})")["n"]
+        """Downloads using a slot; a held one (stalled, waiting for its seeders) uses none."""
+        return self.store.one(f"SELECT COUNT(*) n FROM downloads d WHERE state IN ({_in(RUNNING)})"
+                              " AND NOT EXISTS (SELECT 1 FROM kv WHERE kv.key='dl:' || d.id || ':holding')")["n"]
 
     def _start_due(self, done: dict) -> None:
         active = self._active_items()

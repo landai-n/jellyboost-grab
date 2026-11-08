@@ -180,7 +180,9 @@ class Start(Base):
 
     def test_magnet_waits_for_metadata(self):
         self.torrent = "magnet:?xt=urn:btih:abc123"
-        did = self.dl.start(self.movie, [], cand("Movie.2020.1080p.WEB-GRP"), "missing")
+        self.store.insert("searches", {"id": 7, "title_id": self.movie["id"], "at": "x",
+                                       "decision": {"queue": [{"key": "def456", "episodeIds": []}]}})
+        did = self.dl.start(self.movie, [], cand("Movie.2020.1080p.WEB-GRP"), "missing", 7)
         self.assertEqual(len(self.deluge.of("core.add_torrent_magnet")), 1)
         self.deluge.live = {"abc123": {"state": "Downloading Metadata", "progress": 0, "total_wanted": 0}}
         self.dl.poll()
@@ -362,10 +364,46 @@ class Watch(Base):
         t.update(kw)
         return t
 
-    def setup_download(self):
+    def setup_download(self, alternative=True):
+        if alternative:  # search 7 has another release to try: a stalled download goes
+            self.store.insert("searches", {"id": 7, "title_id": self.movie["id"], "at": "x", "decision": {
+                "queue": [{"key": "abc123", "episodeIds": []}, {"key": "def456", "episodeIds": []}], "tried": ["abc123"]}})
         did = self.start_movie()
         self.deluge.live = {"abc123": self.torrent_state(), "other": self.torrent_state(download_payload_rate=500_000)}
         return did
+
+    def test_lone_release_is_held_then_freed_by_progress(self):
+        # 90 Day Fiancé S06: the only release, its seeders away for an hour; removing it left nothing to download
+        did = self.setup_download(alternative=False)
+        for t in (1020, 1060, 1170, 1300):
+            self.now = t
+            self.assertEqual(self.dl.watch(), [])
+        self.assertEqual(self.store.get("downloads", did)["state"], "downloading")
+        self.assertEqual(self.deluge.removed, [])
+        self.assertEqual(self.store.blocked(self.movie["id"]), set())
+        self.assertEqual([d["id"] for d in self.dl.held()], [did])
+        self.assertEqual([e["kind"] for e in self.store.events()].count("holding"), 1)  # once, not every tick
+        for t, done in ((1400, 10 ** 6), (1500, 2 * 10 ** 6)):  # its seeders are back
+            self.now = t
+            self.deluge.live["abc123"].update(total_done=done, download_payload_rate=10_000)
+            self.assertEqual(self.dl.watch(), [])
+        self.assertEqual(self.dl.held(), [])
+
+    def test_held_when_the_alternatives_are_used_up(self):
+        did = self.setup_download()
+        self.store.block(self.movie["id"], "def456", "other", "dead")
+        self.deluge.live["abc123"].update(total_done=0, tracker_status="Announce OK")
+        self.now = 1015
+        self.assertEqual(self.dl.watch(), [])
+        self.assertEqual([d["id"] for d in self.dl.held()], [did])
+
+    def test_upgrade_is_not_held(self):
+        did = self.setup_download(alternative=False)
+        self.store.update("downloads", did, {"purpose": "upgrade"})
+        self.deluge.live["abc123"].update(total_done=0, tracker_status="Announce OK")
+        self.now = 1015
+        self.assertTrue(self.dl.watch())
+        self.assertEqual(self.store.get("downloads", did)["state"], "removed")
 
     def test_dead(self):
         did = self.setup_download()
@@ -473,7 +511,9 @@ class Watch(Base):
 
     def test_metadata_never_arrives(self):
         self.torrent = "magnet:?xt=urn:btih:abc123"
-        did = self.dl.start(self.movie, [], cand("Movie.2020.1080p.WEB-GRP"), "missing")
+        self.store.insert("searches", {"id": 7, "title_id": self.movie["id"], "at": "x",
+                                       "decision": {"queue": [{"key": "def456", "episodeIds": []}]}})
+        did = self.dl.start(self.movie, [], cand("Movie.2020.1080p.WEB-GRP"), "missing", 7)
         self.deluge.live = {"abc123": self.torrent_state(state="Downloading Metadata", total_done=0),
                             "other": self.torrent_state(download_payload_rate=500)}
         self.now = 1050
