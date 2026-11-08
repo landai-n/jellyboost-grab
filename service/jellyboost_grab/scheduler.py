@@ -49,6 +49,7 @@ class Scheduler:
         self.dubber = dubber
         if dubber is not None:
             dubber.on_done = self._dub_done
+            dubber.asked = self._dub_asked
         self._clock = clock or utcnow
         self._lock = threading.Lock()
         self._last_sync = self._last_purge = self._clock()  # __main__ runs the first sync itself
@@ -164,6 +165,10 @@ class Scheduler:
             return False
         self._started([(it.title_id, it.season, it.episode, it.episode_id)], "dub")
         return True
+
+    def _dub_asked(self, title_id: int, episode_ids: list[int]) -> bool:
+        """Whether an upgrade is still asked for the donor's item (a cancelled one starts no further donor)."""
+        return any(self.upgrading(*key) for key in item_keys(self.store, title_id, episode_ids))
 
     def _dub_done(self, title_id: int, episode_ids: list[int]) -> None:
         for key in item_keys(self.store, title_id, episode_ids):
@@ -387,10 +392,26 @@ class Scheduler:
         return n
 
     def cancel_upgrade(self, title_id: int, season: int | None = None) -> int:
+        """End the asked upgrades of a title (or one season), and stop the donors working for them (removed, not
+        blocklisted: nothing was learnt about them)."""
         sql, args = "UPDATE schedule SET upgrade_at=NULL WHERE title_id=? AND upgrade_at IS NOT NULL", (title_id,)
         if season is not None:
             sql, args = sql + " AND season=?", (title_id, season)
-        return self.store.x(sql, args)
+        n = self.store.x(sql, args)
+        for d in self._active_downloads(title_id, season, purpose="donor"):
+            if self.dubber is not None:
+                self.dubber.cancel(d["id"])
+            self.downloads.remove(d["id"], blocklist=False, reason="the upgrade was cancelled")
+        return n
+
+    def _active_downloads(self, title_id: int, season: int | None, purpose: str | None = None) -> list[dict]:
+        """The title's running downloads (of one season: those bringing one of its episodes)."""
+        ids = None if season is None else {r["id"] for r in self.store.q(
+            "SELECT id FROM episodes WHERE title_id=? AND season=?", (title_id, season))}
+        rows = self.store.q(f"SELECT id, episode_ids, purpose FROM downloads WHERE title_id=? AND state IN ({_in(ACTIVE)})",
+                            (title_id,))
+        return [d for d in rows if (purpose is None or d["purpose"] == purpose)
+                and (ids is None or set(d["episode_ids"] or []) & ids)]
 
     def stop(self, title_id: int, season: int | None = None, downloads: bool = True) -> list[int]:
         """Stop working on a title (or one season): nothing more is wanted, followed, searched or upgraded, and its
@@ -408,13 +429,9 @@ class Scheduler:
             self.store.x("DELETE FROM schedule WHERE title_id=? AND season=?", (title_id, season))
         cancelled = []
         if downloads:
-            ids = None if season is None else {r["id"] for r in self.store.q(
-                "SELECT id FROM episodes WHERE title_id=? AND season=?", (title_id, season))}
-            for d in self.store.q(f"SELECT id, episode_ids FROM downloads WHERE title_id=? AND state IN ({_in(ACTIVE)})",
-                                  (title_id,)):
-                if ids is None or set(d["episode_ids"] or []) & ids:
-                    self.downloads.remove(d["id"], blocklist=False, reason="stopped from the dashboard")
-                    cancelled.append(d["id"])
+            for d in self._active_downloads(title_id, season):
+                self.downloads.remove(d["id"], blocklist=False, reason="stopped from the dashboard")
+                cancelled.append(d["id"])
         self.store.event("stopped", title_id, season=season, cancelled=cancelled)
         return cancelled
 

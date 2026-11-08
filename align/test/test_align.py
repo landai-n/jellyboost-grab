@@ -257,6 +257,33 @@ class Pure(unittest.TestCase):
         finally:
             subs.speech_check = real
 
+    def test_a_weak_onset_contrast_is_judged_against_the_files_own_subtitle(self):
+        # Carrie S01E05: the OpenSubtitles Indonesian subtitle, 0.474 of lines on speech (0.328 shifted: 0.146, under
+        # 0.15) where the file's own English subtitle reaches 0.348 (0.27 shifted)
+        cand, own = [{"start": 1.0, "end": 2.0}], [{"start": 1.0, "end": 2.0}]
+        shares = {}
+
+        def share(lines, on, T_, shift=0.0):
+            return shares[(id(lines), bool(shift))]
+        real = subs.speech_overlap, subs.onsets, subs.onset_share
+        subs.speech_overlap, subs.onsets, subs.onset_share = (lambda *a: 0.5), (lambda *a: []), share
+        try:
+            def verdict(c, c_shifted, o, o_shifted):
+                shares.update({(id(cand), False): c, (id(cand), True): c_shifted,
+                               (id(own), False): o, (id(own), True): o_shifted})
+                return subs.speech_check(cand, np.zeros(1), own, T)
+            v = verdict(0.474, 0.328, 0.348, 0.27)
+            self.assertTrue(v["ok"], v)
+            self.assertIn("relative", v)
+            self.assertTrue(verdict(0.36, 0.25, 0.348, 0.27)["ok"])  # as sharp as the own subtitle (0.11 vs 0.078)
+            self.assertFalse(verdict(0.36, 0.30, 0.348, 0.20)["ok"])  # flat (0.06): a wrong subtitle
+            self.assertFalse(verdict(0.36, 0.25, 0.40, 0.20)["ok"])  # weaker than the own subtitle on both counts
+            self.assertTrue(verdict(0.60, 0.30, 0.50, 0.30)["ok"])  # a clear contrast needs nothing else
+            verdict(0.474, 0.328, 0.348, 0.27)
+            self.assertFalse(subs.speech_check(cand, np.zeros(1), None, T)["ok"])  # no own subtitle: 0.15 holds
+        finally:
+            subs.speech_overlap, subs.onsets, subs.onset_share = real
+
     def test_thresholds_override(self):
         os.environ["ARR_ALIGN_THRESHOLDS"] = '{"flat_tolerance_s": 0.01}'
         try:

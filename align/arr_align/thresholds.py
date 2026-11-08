@@ -49,6 +49,7 @@ DEFAULTS: dict = {
     "onset_gap_s": 0.3,           # an onset: speech after at least this much non-speech
     "onset_margin": 0.04,         # share of lines starting on speech >= the own subtitle's, minus this
     "onset_contrast": 0.15,       # ... and this much more than the same subtitle shifted
+    "onset_contrast_floor": 0.08, # ... or, below it, at least this much with the own subtitle's contrast or onsets matched
     "control_shifts_s": [-23.0, -11.0, 7.0, 17.0, 29.0],
     "quarter_min_lines": 1,       # lines starting in every quarter of the film
     "edge_tolerance_s": 5.0,      # first / last line inside the film (+- this)

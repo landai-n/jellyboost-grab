@@ -8,9 +8,9 @@ is downloaded for it. Pure functions, no I/O.
 from __future__ import annotations
 
 from . import estimate as est
-from . import tiers
+from . import meta, tiers
 from .choose import Candidate
-from .release import parse
+from .release import file_is_episode, parse
 
 LIKELY = 0.5        # a feature this probable counts as present
 MAX_DONORS = 2      # each donor is a full download
@@ -144,12 +144,27 @@ def useful_tracks(current: dict, original_language: str | None, kinds=(AUDIO, SU
     return out
 
 
+def item_bytes(c: Candidate, season: int | None = None, episode: int | None = None,
+               season_episodes: int | None = None) -> int:
+    """What a donor costs: the bytes of the one file downloaded from it (a donor fetches only the item's video), not
+    the torrent's. From its file list when read; else a season pack's size shared among its episodes."""
+    size = int(c.raw.get("size") or 0)
+    vids = meta.videos(c.files or [])
+    if episode is not None:
+        vids = [f for f in vids if file_is_episode(f["path"], season, episode)] or vids
+    if vids:
+        return max(int(f["size"]) for f in vids)
+    shared = season_episodes if c.release.pack else len(c.release.episodes)
+    return size // shared if c.release.several and shared else size
+
+
 def dub_plan(current: dict, others: list[Candidate], original_language: str | None, private=lambda c: False,
-             kinds=(AUDIO, SUBS)) -> dict | None:
+             kinds=(AUDIO, SUBS), item: tuple[int | None, int | None, int | None] = (None, None, None)) -> dict | None:
     """Donors of one missing track for the file in the library (`current`: a files row with streams, tier and
     scene_name): the candidates that likely carry an audio or subtitle language (of `kinds`) the file lacks, when
     adding it lowers the tier. Best first: the tier it reaches, a checked estimate, the same kind of source as the
-    file, then the smaller download. The caller leaves private trackers' releases out. None when no track would help."""
+    file, then the smaller download (`item_bytes`: the item's file, `item` = season, episode, episodes in the
+    season). The caller leaves private trackers' releases out. None when no track would help."""
     cs = current.get("streams") or {}
     cur_tier = current.get("tier") or tiers.measure(tiers.Streams(audio=list(cs.get("audio", [])),
                                                                   subs=list(cs.get("subs", []))), original_language).tier
@@ -167,19 +182,20 @@ def dub_plan(current: dict, others: list[Candidate], original_language: str | No
             if p < LIKELY:
                 continue
             same = base_family is not None and _family(c) == base_family
-            rank = (tier, not c.estimate.grounded, not same, private(c), -round(p, 1), c.raw.get("size") or 0)
-            rows.append((rank, c, kind, lang, tier, p, same))
+            cost = item_bytes(c, *item)
+            rank = (tier, not c.estimate.grounded, not same, private(c), -round(p, 1), cost)
+            rows.append((rank, c, kind, lang, tier, p, same, cost))
     if not rows:
         return None
     rows.sort(key=lambda r: r[0])
     seen, donors = set(), []
-    for _, c, kind, lang, tier, p, same in rows:
+    for _, c, kind, lang, tier, p, same, cost in rows:
         if c.key in seen:
             continue
         seen.add(c.key)
         donors.append({"key": c.key, "title": c.raw.get("title"), "track": kind, "language": lang, "reachesTier": tier,
                        "reachesLabel": tiers.label(tier), "p": round(p, 3), "grounded": c.estimate.grounded,
-                       "sameCut": "likely" if same else "unknown", "size": c.raw.get("size"), "raw": c.raw,
+                       "sameCut": "likely" if same else "unknown", "size": c.raw.get("size"), "itemSize": cost, "raw": c.raw,
                        "files": c.files, "estimate": c.estimate.to_dict()})
         if len(donors) >= MAX_DUB_DONORS:
             break

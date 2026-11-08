@@ -328,7 +328,8 @@ class Searcher:
             return
         # never a private tracker's release: its picture is the reason to download it, not one audio track (and ratio)
         donors = [c for c in whole if not self.conf.private(c.raw.get("indexer"))]
-        dp = combine.dub_plan(current, donors, target.original_language)
+        dp = combine.dub_plan(current, donors, target.original_language,
+                              item=(target.season, target.episode, target.season_episodes))
         # a subtitle from a subtitle site comes before any release downloaded for one: picked when the donor starts
         if "subs" in self.conf.donor_tracks() and self._subtitles():
             wanted = combine.useful_subs(current, target.original_language)
@@ -468,6 +469,17 @@ class Searcher:
         return out
 
     # ---- starting
+    def _site_down(self, name: str, error: str | None) -> None:
+        """Note a subtitle site refusing its key (shown in the health's `degraded`), or that it answers again."""
+        key = f"subtitle-site:{name}"
+        if error is None:
+            self.store.x("DELETE FROM kv WHERE key=?", (key,))
+            return
+        if self.store.kv_get(key) is None:
+            log.warning("%s refuses its API key or account: %s (check it on the dashboard)", name, error)
+            self.store.event("subtitle-site-refused", None, None, None, site=name, error=error)
+        self.store.kv_put(key, json.dumps({"error": error[:200], "at": self._now()}))
+
     def grab_donor(self, search_id: int, episode_ids: list[int]) -> dict | None:
         """Start the next untried donor of a stored search's dub plan (one file: the item's). Returns {downloadId,
         language}, or None when none is left (or a dry run)."""
@@ -479,6 +491,7 @@ class Searcher:
         title = self.store.get("titles", s["title_id"])
         tried = plan.setdefault("tried", [])
         blocked = {b.lower() for b in self.store.blocked(s["title_id"])}
+        blocked |= self.store.rejected_for_item(s["title_id"], episode_ids)
         kinds = self.conf.donor_tracks()
         for donor in plan.get("donors") or []:
             if donor.get("track", "audio") not in kinds:  # turned off since the search
@@ -529,6 +542,14 @@ class Searcher:
                "episode": ep and ep["episode"]}
         moviehash = subtitles_mod.file_hash(current["path"])
         by_site, cands = {}, []
+
+        def leave_out(site, e: Exception) -> None:
+            """The site refuses its key, or its day's downloads are used up: not asked again in this request."""
+            tried.append(f"{prefix}exhausted:{site.name}")
+            by_site.pop(site.name, None)
+            if _refused(e):
+                self._site_down(site.name, str(e))
+
         for site in sites:
             if f"{prefix}exhausted:{site.name}" in tried:
                 continue
@@ -537,6 +558,10 @@ class Searcher:
                 cands += site.search(ids, code, moviehash)
             except (prowlarr_mod.ClientError, ValueError) as e:
                 log.info("%s search for %s (%s): %s", site.name, title.get("name"), lang, e)
+                if _refused(e):
+                    leave_out(site, e)
+            else:
+                self._site_down(site.name, None)
         skip = set(done) | {k for k in blocked}
         for cand in subtitles_mod.rank(cands, current.get("scene_name"), skip=skip):
             if norm(f"{cand['provider']} {cand['key']}") in blocked:
@@ -550,9 +575,8 @@ class Searcher:
                 data, ext = site.fetch(cand)
             except (prowlarr_mod.ClientError, ValueError) as e:
                 log.info("%s download %s: %s", site.name, cand["key"], e)
-                if re.search(r"HTTP (406|429)|quota|limit", str(e), re.IGNORECASE):  # the day's downloads are used up
-                    tried.append(f"{prefix}exhausted:{site.name}")
-                    by_site.pop(site.name, None)
+                if _refused(e) or re.search(r"HTTP (406|429)|quota|limit", str(e), re.IGNORECASE):
+                    leave_out(site, e)
                 if len(done) + 1 >= self.conf.max_subtitle_tries:
                     break
                 done.append(cand["key"])
@@ -659,6 +683,17 @@ def _covered(c: Candidate, target: Target, ep_row: dict | None, pack_ids: list[i
     if c.release.pack and purpose == "upgrade" and season_ids:
         return list(season_ids)  # the pack replaces the whole season, imported whole or not at all (importer.py)
     return [ep_row["id"]] if ep_row else []
+
+
+def _refused(e: Exception) -> bool:
+    """A subtitle site refusing the account (a wrong, rotated or revoked key): HTTP 401 or 403."""
+    return bool(re.search(r"HTTP (401|403)\b", str(e)))
+
+
+def site_problems(store) -> list[str]:
+    """The subtitle sites that refused their key at the last asking (`health.degraded`)."""
+    return [f"{r['key'].split(':', 1)[1]}: {json.loads(r['value'])['error']}"
+            for r in store.q("SELECT key, value FROM kv WHERE key LIKE 'subtitle-site:%' ORDER BY key")]
 
 
 def _rebuild(entry: dict) -> Candidate:

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 import threading
 from datetime import datetime, timedelta, timezone
@@ -111,8 +112,14 @@ def _enc(k: str, v):
     return json.dumps(v) if k in JSON_COLS and v is not None and not isinstance(v, str) else v
 
 
+SECRET_COLS = {"decision"}  # holds Prowlarr's results: their download URLs carry Prowlarr's and PrivateTracker's API keys
+_TOKEN = re.compile(r"@@secret:([a-z0-9_]+)@@")
+_APIKEY = re.compile(r"((?:api_?key|token)=)([^&\s\"'@]{6,})", re.IGNORECASE)
+
+
 class Store:
     def __init__(self, path: str):
+        self.secrets: dict = {}  # name -> function giving a secret's current value (redact)
         if path != ":memory:":
             os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
         self.c = sqlite3.connect(path, check_same_thread=False, timeout=30)
@@ -143,10 +150,50 @@ class Store:
                 # when a better version was asked for (null: none asked; upgrades are searched only when asked)
                 self.c.execute("ALTER TABLE schedule ADD COLUMN upgrade_at TEXT")
 
+    # ---- secrets: never written to the database (Setting.secret is the dashboard's side of it)
+    def redact(self, text):
+        """`text` with every known secret (`self.secrets`: name -> function giving its current value) replaced by a
+        placeholder that `unredact` turns back, and any other API key in a URL dropped."""
+        if not isinstance(text, str):
+            return text
+        for name, value in self._secret_values():
+            text = text.replace(value, f"@@secret:{name}@@")
+        return _APIKEY.sub(lambda m: m.group(1) + "@@secret:unknown@@", text)
+
+    def unredact(self, text: str) -> str:
+        values = dict(self._secret_values())
+        return _TOKEN.sub(lambda m: values.get(m.group(1), ""), text)
+
+    def _secret_values(self) -> list[tuple[str, str]]:
+        out = []
+        for name, fn in self.secrets.items():
+            try:
+                v = fn() or ""
+            except Exception:  # noqa: BLE001 - a secret that can't be read now is not written either way
+                v = ""
+            if len(v) >= 6:
+                out.append((name, v))
+        return out
+
+    def redact_stored(self) -> int:
+        """Redact what earlier versions stored (once: kv `secrets-redacted`). Returns the rows changed."""
+        if self.kv_get("secrets-redacted") or not self.secrets or len(self._secret_values()) < len(self.secrets):
+            return 0  # done, or a secret can't be read now (Prowlarr down): its values would be lost, so next start
+        n = 0  # the raw text, not through q(): _row would put the keys back
+        for r in self.c.execute("SELECT id, decision FROM searches WHERE decision IS NOT NULL").fetchall():
+            red = self.redact(r[1])
+            if red != r[1]:
+                self.x("UPDATE searches SET decision=? WHERE id=?", (red, r[0]))
+                n += 1
+        self.kv_put("secrets-redacted", "1")
+        return n
+
     # ---- generic
-    @staticmethod
-    def _row(r: sqlite3.Row) -> dict:
+    def _row(self, r: sqlite3.Row) -> dict:
         d = dict(r)
+        for k in SECRET_COLS & d.keys():
+            if isinstance(d[k], str) and "@@secret:" in d[k]:
+                d[k] = self.unredact(d[k])
         for k in JSON_COLS & d.keys():
             if isinstance(d[k], str):
                 try:
@@ -170,15 +217,19 @@ class Store:
             self.c.commit()
             return cur.lastrowid if sql.lstrip().upper().startswith("INSERT") else cur.rowcount
 
+    def _encode(self, k: str, v):
+        v = _enc(k, v)
+        return self.redact(v) if k in SECRET_COLS else v
+
     def insert(self, table: str, row: dict) -> int:
         cols = list(row)
         return self.x(f"INSERT INTO {table}({','.join(cols)}) VALUES ({','.join('?' * len(cols))})",
-                      tuple(_enc(k, row[k]) for k in cols))
+                      tuple(self._encode(k, row[k]) for k in cols))
 
     def update(self, table: str, row_id: int, fields: dict) -> None:
         if fields:
             sets = ",".join(f"{k}=?" for k in fields)
-            self.x(f"UPDATE {table} SET {sets} WHERE id=?", (*(_enc(k, v) for k, v in fields.items()), row_id))
+            self.x(f"UPDATE {table} SET {sets} WHERE id=?", (*(self._encode(k, v) for k, v in fields.items()), row_id))
 
     def get(self, table: str, row_id: int) -> dict | None:
         return self.one(f"SELECT * FROM {table} WHERE id=?", (row_id,))
@@ -260,6 +311,21 @@ class Store:
                " ON CONFLICT(title_id,key) DO UPDATE SET reason=excluded.reason, streams=excluded.streams, at=excluded.at",
                (title_id, key, release_title, reason, _enc("streams", streams), now()))
 
+    def reject_for_item(self, title_id: int, episode_ids: list[int], keys: list[str]) -> None:
+        """Leave a donor out for one item only (kv `donor-rejected:<title>`: {item: [keys]}): a season pack whose file
+        for this episode did not fit, or a release align could not read."""
+        rows = self._item_rejects(title_id)
+        have = rows.setdefault(_item(episode_ids), [])
+        have.extend(k.lower() for k in keys if k.lower() not in have)
+        self.kv_put(f"donor-rejected:{title_id}", json.dumps(rows))
+
+    def rejected_for_item(self, title_id: int, episode_ids: list[int]) -> set[str]:
+        return set(self._item_rejects(title_id).get(_item(episode_ids)) or [])
+
+    def _item_rejects(self, title_id: int) -> dict[str, list[str]]:
+        raw = self.kv_get(f"donor-rejected:{title_id}")
+        return json.loads(raw) if raw else {}
+
     # ---- priors: every measured file, current or replaced
     def priors_list(self) -> list[estimate.Prior]:
         out = []
@@ -282,3 +348,7 @@ class Store:
             sets = ",".join(f"{k}=?" for k in fields)
             self.x(f"UPDATE torrents SET {sets}, fetched_at=? WHERE key=?",
                    (*(_enc(k, v) for k, v in fields.items()), now(), key))
+
+
+def _item(episode_ids: list[int]) -> str:
+    return ",".join(str(e) for e in sorted(episode_ids)) or "movie"

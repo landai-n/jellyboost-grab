@@ -17,7 +17,7 @@ from .deluge import ClientError, Deluge, fetch_release
 
 from . import meta
 from .config import Conf
-from .release import norm, parse
+from .release import file_is_episode, norm, parse
 from .store import Store, now
 
 log = logging.getLogger("jellyboost-grab.downloads")
@@ -73,8 +73,7 @@ def select_files(files: list[dict], episodes: list[dict], release) -> tuple[list
         for ep in episodes:
             best = None
             for i, f in indexed:
-                r = parse(os.path.basename(f["path"]))
-                if r.season in (None, ep["season"]) and ep["episode"] in r.episodes:
+                if file_is_episode(f["path"], ep["season"], ep["episode"]):
                     if best is None or f["size"] > files[best]["size"]:
                         best = i
             if best is not None and best not in chosen:

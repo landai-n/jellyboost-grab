@@ -15,7 +15,7 @@ from . import combine, tiers
 
 from . import downloads as dl
 from .config import Conf
-from .release import parse
+from .release import file_is_episode, parse
 from .search import season_key
 from .store import Store, now
 
@@ -278,9 +278,8 @@ class Importer:
     def _episode_for(self, path: str, episodes: list[dict], title: dict) -> dict | None:
         if title["kind"] == "movie":
             return None
-        r = parse(os.path.basename(path))
         for ep in episodes:
-            if r.season in (None, ep["season"]) and ep["episode"] in r.episodes:
+            if file_is_episode(path, ep["season"], ep["episode"]):
                 return ep
         return episodes[0] if len(episodes) == 1 else None
 

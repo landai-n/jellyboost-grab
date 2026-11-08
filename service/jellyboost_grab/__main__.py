@@ -89,8 +89,9 @@ def build(conf: config.Conf) -> Parts:
     downloads = Downloads(conf, store, deluge)
     downloads.enabled = bool(password)
     importer = Importer(conf, store, library, jellyboost)
-    searcher = Searcher(conf, store, prowlarr, nfo, downloads,
-                        connectors=trackers.connectors(lambda: conf.private_tracker_api_key or prowlarr.indexer_field("privatetracker", "apikey") or ""))
+    private_key = lambda: conf.private_tracker_api_key or prowlarr.indexer_field("privatetracker", "apikey") or ""  # noqa: E731
+    store.secrets.update(prowlarr=lambda: prowlarr.key, privatetracker=private_key)
+    searcher = Searcher(conf, store, prowlarr, nfo, downloads, connectors=trackers.connectors(private_key))
     jobs = AlignJobs(os.path.join(conf.combine_dir, "jobs"))
     dubber = Dubber(conf, store, jobs, importer, library, searcher)
     scheduler = Scheduler(conf, store, searcher, downloads, importer, library, tmdb=tmdb, dubber=dubber)
@@ -130,6 +131,12 @@ def background(parts: Parts, stop: threading.Event, retry: float = RETRY) -> thr
                 log.info("%d file(s) had a language variant renamed and their tier recomputed", fixed)
         except Exception:  # noqa: BLE001
             log.exception("language names")
+        try:
+            n = parts.store.redact_stored()
+            if n:
+                log.info("API keys taken out of %d stored search(es)", n)
+        except Exception:  # noqa: BLE001
+            log.exception("redacting stored searches")
         try:
             log.info("library sync: %s", parts.library.sync())
         except Exception:  # noqa: BLE001

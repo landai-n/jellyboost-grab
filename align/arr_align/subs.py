@@ -236,11 +236,20 @@ def speech_check(lines: list[dict], speech: np.ndarray | None, own: list[dict] |
     st = onset_share(lines, on, T)
     st_base = float(np.median([onset_share(lines, on, T, s) for s in T["control_shifts_s"]]))
     out.update(onsets=round(st, 3), onsetsShifted=round(st_base, 3))
-    out["contrastOk"] = st - st_base >= T["onset_contrast"]
+    contrast, margin = st - st_base, T["onset_margin"]
+    out["contrastOk"] = contrast >= T["onset_contrast"]
     out["ownOk"] = True
     if own:
-        out["onsetsOwn"] = round(onset_share(own, on, T), 3)
-        out["ownOk"] = st >= out["onsetsOwn"] - T["onset_margin"]
+        st_own = onset_share(own, on, T)
+        own_contrast = st_own - float(np.median([onset_share(own, on, T, s) for s in T["control_shifts_s"]]))
+        out["onsetsOwn"], out["ownContrast"] = round(st_own, 3), round(own_contrast, 3)
+        out["ownOk"] = st >= st_own - margin
+        # A film whose speech detection is blurry gives every subtitle a weak contrast, the right one included: judged
+        # against the file's own subtitle there, a candidate passes with a real contrast (not a flat one) as strong as
+        # the own subtitle's, or starting on speech clearly more often than it.
+        matches_own = contrast >= own_contrast - margin or st >= st_own + margin
+        if not out["contrastOk"] and contrast >= T["onset_contrast_floor"] and matches_own:
+            out["contrastOk"], out["relative"] = True, "onset contrast judged against the file's own subtitle"
     out["ok"] = out["contrastOk"] and out["ownOk"]  # the overlap is recorded only: an aligner maximises it
     return out
 

@@ -24,6 +24,10 @@ _ALIASES = {
     "nor": {"nor", "nob", "nno", "no", "nb", "norwegian"}, "fin": {"fin", "fi", "finnish"},
     "pol": {"pol", "pl", "polish"}, "tur": {"tur", "tr", "turkish"}, "ara": {"ara", "ar", "arabic"},
     "heb": {"heb", "he", "hebrew"}, "rum": {"rum", "ron", "ro", "romanian"}, "tha": {"tha", "th", "thai"},
+    "gre": {"gre", "ell", "el", "greek"}, "cze": {"cze", "ces", "cs", "czech"}, "hun": {"hun", "hu", "hungarian"},
+    "ukr": {"ukr", "uk", "ukrainian"}, "vie": {"vie", "vi", "vietnamese"},
+    "ind": {"ind", "id", "in", "indonesian"}, "may": {"may", "msa", "ms", "malay"},
+    "per": {"per", "fas", "fa", "persian"}, "ice": {"ice", "isl", "is", "icelandic"},
 }
 TEXT_SUBS = {"subrip", "srt", "ass", "ssa", "mov_text", "webvtt", "text"}
 

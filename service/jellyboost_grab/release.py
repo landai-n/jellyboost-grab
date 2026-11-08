@@ -83,6 +83,11 @@ class Release:
     def pack(self) -> bool:
         return self.season is not None and not self.episodes
 
+    @property
+    def several(self) -> bool:
+        """Holds more than one episode: a season pack, or a multi-episode file (S01E01E02)."""
+        return self.pack or len(self.episodes) > 1
+
     def to_dict(self) -> dict:
         return {k: v for k, v in self.__dict__.items() if k != "raw"}
 
@@ -172,6 +177,12 @@ def matches(r: Release, names: list[str], year: int | None = None) -> bool:
     if not ({r.name, *r.alt_names} & wanted):
         return False
     return year is None or r.year is None or abs(r.year - year) <= 1
+
+
+def file_is_episode(path: str, season: int | None, episode: int) -> bool:
+    """Whether a file of a torrent, by its name, is that episode (a name without a season counts for any)."""
+    r = parse(path.rsplit("/", 1)[-1])
+    return r.season in (None, season) and episode in r.episodes
 
 
 def covers_episode(r: Release, season: int, episode: int | None) -> bool:

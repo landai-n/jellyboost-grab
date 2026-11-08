@@ -41,6 +41,17 @@ class Plan(unittest.TestCase):
         p = combine.dub_plan(self.current, donors, "swedish")
         self.assertEqual([d["title"][-1] for d in p["donors"]], ["C", "B", "A"])  # C is smaller than B
 
+    def test_the_cheapest_file_for_the_episode_comes_first(self):
+        # Carrie S01E05: a 3.36 GB episode release went before two season packs whose E05 file was 460 and 637 MB
+        single = cand("Show.S01E05.1080p.WEB.H264-CAKES", {"fr_subs": 0.9}, size=3_360_000_000)
+        listed = cand("Show.S01.1080p.WEBRip.x265-V3SP4EV3R", {"fr_subs": 0.9}, size=4_000_000_000)
+        listed.files = [{"path": f"Show.S01/Show.S01E0{n}.1080p.WEBRip.x265.mkv", "size": 460_000_000 + n}
+                        for n in range(1, 9)]
+        unlisted = cand("Show.S01.1080p.WEBRip.x265-PSA", {"fr_subs": 0.9}, size=5_100_000_000)
+        p = combine.dub_plan(self.current, [single, unlisted, listed], "swedish", item=(1, 5, 8))
+        self.assertEqual([d["title"].rsplit("-", 1)[1] for d in p["donors"]], ["V3SP4EV3R", "PSA", "CAKES"])
+        self.assertEqual([d["itemSize"] for d in p["donors"]], [460_000_005, 637_500_000, 3_360_000_000])
+
     def test_a_release_with_the_missing_subtitles_is_a_donor_after_the_dubs(self):
         p = combine.dub_plan(self.current, [cand("Movie.2020.VOSTFR.1080p.WEB-S", {"fr_subs": 0.9}),
                                             cand("Movie.2020.MULTi.1080p.WEB-Y", {"fr_audio": 0.9})], "swedish")
@@ -168,6 +179,66 @@ class Flow(DubberBase):
         self.dub.step()
         self.assertEqual(self.state(), "rejected")
         self.assertEqual(self.jobs.submitted, [])
+
+
+class Blocking(DubberBase):
+    """What a rejected donor leaves behind (the Carrie case: an align that could not read Indonesian blocklisted two
+    season packs for every episode)."""
+    def donor(self, title, episode_ids, release, track="subs"):
+        did = self.download(title, episode_ids, [(release + ".mkv", "video")], release=release)
+        self.store.update("downloads", did, {"purpose": "donor", "search_id": 5})
+        self.store.kv_put(f"dub:{did}", json.dumps({"track": track, "language": "french", "fileId": self.fid,
+                                                     "reachesTier": 3}))
+        return did
+
+    def fail_with(self, did, result):
+        self.dub.step()
+        jid = self.jobs.submitted[-1][0]
+        self.jobs.answers[jid] = {"exit": 2 if "error" in result else 0, "result": {"ok": False, **result}}
+        self.dub.step()
+        return self.store.get("downloads", did)
+
+    def test_align_failing_to_read_the_donor_blocks_it_for_this_item_only(self):
+        did = self.donor(self.movie, [], "Movie.2020.VOSTFR.1080p.WEB-S")
+        row = self.fail_with(did, {"error": "no text subtitle in fre in Movie.mkv"})
+        self.assertEqual(row["state"], "rejected")
+        self.assertEqual(self.store.blocked(self.movie["id"]), set())
+        self.assertIn("abc", self.store.rejected_for_item(self.movie["id"], []))
+        ev = self.store.q("SELECT * FROM events WHERE kind='combine-failed'")[-1]["data"]
+        self.assertEqual((ev["fault"], ev["blocked"]), ("tool", "item"))
+        self.assertEqual(self.searcher.next, [(5, [])])
+
+    def test_a_season_pack_that_does_not_fit_one_episode_stays_for_the_others(self):
+        ep1, ep2 = self.eps[1], self.eps[2]
+        self.fid = self.add_current(self.series, ep1, os.path.join(self.lib, "series/Show/Season 1/Show.S01E01.mkv"),
+                                    PLAIN)
+        did = self.donor(self.series, [ep1], "Show.S01.1080p.WEB-PACK")
+        self.fail_with(did, {"reason": "lines starting on speech 0.2 (shifted 0.19)", "checks": {"pieces": 3}})
+        self.assertEqual(self.store.blocked(self.series["id"]), set())
+        self.assertIn("abc", self.store.rejected_for_item(self.series["id"], [ep1]))
+        self.assertEqual(self.store.rejected_for_item(self.series["id"], [ep2]), set())
+        ev = self.store.q("SELECT * FROM events WHERE kind='combine-failed'")[-1]
+        self.assertEqual((ev["episode_id"], ev["data"]["blocked"], ev["data"]["checks"]), (ep1, "item", {"pieces": 3}))
+
+    def test_a_single_release_that_does_not_fit_is_blocklisted_for_the_title(self):
+        did = self.donor(self.movie, [], "Movie.2020.VOSTFR.1080p.WEB-S")
+        self.fail_with(did, {"reason": "the subtitle has no lines"})
+        self.assertIn("abc", self.store.blocked(self.movie["id"]))
+
+    def test_a_cancelled_upgrade_starts_no_next_donor(self):
+        self.dub.asked = lambda tid, eps: False
+        did = self.donor(self.movie, [], "Movie.2020.VOSTFR.1080p.WEB-S")
+        self.fail_with(did, {"reason": "the subtitle has no lines"})
+        self.assertEqual(self.searcher.next, [])
+        self.assertEqual(self.done, [(self.movie["id"], [])])
+
+    def test_the_library_file_changing_blocks_nothing(self):
+        did = self.donor(self.movie, [], "Movie.2020.VOSTFR.1080p.WEB-S")
+        self.store.update("files", self.fid, {"state": "replaced"})
+        self.dub.step()
+        self.assertEqual(self.store.get("downloads", did)["state"], "rejected")
+        self.assertEqual((self.store.blocked(self.movie["id"]), self.store.rejected_for_item(self.movie["id"], [])),
+                         (set(), set()))
 
 
 class SubsFlow(DubberBase):

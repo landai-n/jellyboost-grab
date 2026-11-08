@@ -17,6 +17,7 @@ import time
 from . import meta, tiers
 from . import downloads as dl
 from .importer import judge, streams_of
+from .release import parse
 from .store import MOVIE, now
 
 log = logging.getLogger("jellyboost-grab.dubbing")
@@ -33,6 +34,7 @@ class Dubber:
         self.conf, self.store, self.jobs = conf, store, jobs
         self.importer, self.library, self.searcher = importer, library, searcher
         self.on_done = on_done or (lambda title_id, episode_ids: None)  # the upgrade asked for is over
+        self.asked = lambda title_id, episode_ids: True  # whether the upgrade is still asked for (the scheduler's)
         self._clock = clock
 
     def step(self) -> None:
@@ -42,7 +44,7 @@ class Dubber:
                 self._step(d)
             except Exception as e:  # noqa: BLE001 - one donor's failure is its own
                 log.exception("dub of download %s failed", d["id"])
-                self._fail(d, f"{type(e).__name__}: {e}")
+                self._fail(d, f"{type(e).__name__}: {e}", fault="tool")
 
     # ---- the steps
     def _info(self, d: dict) -> dict:
@@ -65,19 +67,22 @@ class Dubber:
         info = self._info(d)
         current = self.store.get("files", info["fileId"]) if info.get("fileId") else None
         if not current or current["state"] != "current":
-            return self._fail(d, "the file in the library changed meanwhile")
+            return self._fail(d, "the file in the library changed meanwhile", fault=None)
         if d["state"] == "completed":
             return self._check(d, info, current)
         job = self._job(d)
         answer = self.jobs.result(job.get("id", ""))
         if answer is None:
             if self._clock() - float(job.get("at") or 0) > self.conf.align_hours * 3600:
-                self.jobs.cancel(job.get("id", ""))
-                self._fail(d, f"the align worker did not answer in {self.conf.align_hours:g} h")
+                self._fail(d, f"the align worker did not answer in {self.conf.align_hours:g} h", fault=None)
             return
         res = answer.get("result") or {}
         if answer.get("exit") != 0 or not res.get("ok"):
-            return self._fail(d, f"{job.get('step')}: " + str(res.get("reason") or res.get("error") or "rejected"))
+            # a verdict ("reason": the donor's track does not fit this file) or the tool failing on it ("error": no
+            # such track, an unreadable file): the latter says nothing about the release, so it is not blocklisted
+            fault = "release" if res.get("reason") else "tool"
+            return self._fail(d, f"{job.get('step')}: " + str(res.get("reason") or res.get("error") or "rejected"),
+                              fault=fault, checks=res.get("checks"))
         if job["step"] == "check":
             return self._merge(d, info, current, res)
         if job["step"] == "subs":
@@ -96,7 +101,7 @@ class Dubber:
         title = self.store.get("titles", d["title_id"])
         videos = [f for f in dl.saved_files(self.store, d["id"]) if f["kind"] == "video"]
         if not videos or not os.path.exists(videos[0]["path"]):
-            return self._fail(d, "the donor's video file is missing")
+            return self._fail(d, "the donor's video file is missing", fault=None)
         ref, dub = self._languages(info, current, title)
         jid = f"dl{d['id']}-check"
         self.jobs.submit(jid, ["dub-check", "--kept", current["path"], "--dub", videos[0]["path"],
@@ -157,7 +162,7 @@ class Dubber:
     def _sub_check(self, d: dict, info: dict, current: dict) -> None:
         src = self._sub_source(d, info["language"])
         if not src:
-            return self._fail(d, "the donor's files are missing")
+            return self._fail(d, "the donor's files are missing", fault=None)
         work = self._work(d)
         os.makedirs(work, exist_ok=True)
         out = os.path.join(work, "aligned.srt")
@@ -171,7 +176,7 @@ class Dubber:
     def _sub_in(self, d: dict, info: dict, current: dict, job: dict, res: dict) -> None:
         title = self.store.get("titles", d["title_id"])
         if not os.path.exists(job["out"]):
-            return self._fail(d, "subs: the align worker wrote no subtitle")
+            return self._fail(d, "subs: the align worker wrote no subtitle", fault="tool")
         path = self.importer.add_sidecar(current, job["out"], info["language"])
         orig = title.get("original_language")
         streams = streams_of(self.library.measure_file(current["path"], title, current.get("episode_id")))
@@ -182,7 +187,8 @@ class Dubber:
         self.store.update("files", current["id"], {"streams": streams.to_dict(), "tier": tier,
                                                    "covers": tiers.covers(streams, orig), "measured_at": now()})
         self.store.update("downloads", d["id"], {"state": "imported", "finished_at": now(), "updated_at": now()})
-        check = {"method": res.get("method"), "shift": res.get("shift"), "reference": res.get("reference")}
+        check = {"method": res.get("method"), "shift": res.get("shift"), "reference": res.get("reference"),
+                 "checks": res.get("checks")}
         self.store.event("combined", title["id"], current.get("episode_id"), d["id"], fileId=current["id"],
                          track="subs", language=info["language"], tier=tier, label=tiers.label(tier), path=path,
                          check=check)
@@ -191,25 +197,48 @@ class Dubber:
         self.on_done(d["title_id"], d.get("episode_ids") or [])
 
     # ---- failure: the next donor
-    def _fail(self, d: dict, reason: str) -> None:
-        log.info("dub with download %s rejected: %s", d["id"], reason)
+    def _fail(self, d: dict, reason: str, fault: str | None = "release", checks: dict | None = None) -> None:
+        """Reject the donor and start the plan's next one while the upgrade is still asked for. `fault` says what
+        failed: "release" (its track does not fit: blocklisted for the title, or only for this item when the release
+        holds other items, as a season pack does, whose other files may fit theirs), "tool" (align could not read
+        what it was given: only this item leaves it), None (nothing about the donor: the file changed meanwhile)."""
+        log.log(logging.WARNING if fault == "tool" else logging.INFO, "dub with download %s rejected (%s): %s",
+                d["id"], fault or "not the donor", reason)
         self.store.update("downloads", d["id"], {"state": "rejected", "error": reason, "finished_at": now(),
                                                  "updated_at": now()})
-        rel = d.get("release") or {}
-        for key in dl.block_keys(d):
-            self.store.block(d["title_id"], key, rel.get("title"), "dub: " + reason)
-        self.store.event("combine-failed", d["title_id"], None, d["id"], reason=reason)
+        episode_ids = d.get("episode_ids") or []
+        scope = None if fault is None else "title" if fault == "release" and not holds_more(d) else "item"
+        if scope == "title":
+            for key in dl.block_keys(d):
+                self.store.block(d["title_id"], key, (d.get("release") or {}).get("title"), "dub: " + reason)
+        elif scope == "item":
+            self.store.reject_for_item(d["title_id"], episode_ids, dl.block_keys(d))
+        self.store.event("combine-failed", d["title_id"], episode_ids[0] if len(episode_ids) == 1 else None, d["id"],
+                         reason=reason, fault=fault, blocked=scope, checks=checks)
+        self.cancel(d["id"])
+        nxt = None
+        if d.get("search_id") and self.asked(d["title_id"], episode_ids):
+            nxt = self.searcher.grab_donor(d["search_id"], episode_ids)
+        if nxt is None:
+            self.on_done(d["title_id"], episode_ids)
+
+    def cancel(self, download_id: int) -> None:
+        """Drop a donor's align job and work folder (rejected, or the upgrade it worked for was cancelled)."""
+        d = {"id": download_id}
         job = self._job(d)
         if job.get("id"):
             self.jobs.cancel(job["id"])
         self._cleanup(d)
-        nxt = self.searcher.grab_donor(d["search_id"], d.get("episode_ids") or []) if d.get("search_id") else None
-        if nxt is None:
-            self.on_done(d["title_id"], d.get("episode_ids") or [])
 
     def _cleanup(self, d: dict) -> None:
         shutil.rmtree(self._work(d), ignore_errors=True)
         self.store.x("DELETE FROM kv WHERE key=?", (f"dubjob:{d['id']}",))
+
+
+def holds_more(d: dict) -> bool:
+    """Whether the donor's release holds more than the item it was downloaded for (a season pack, a multi-episode
+    file), so one item's rejection says nothing about the others."""
+    return bool(d.get("episode_ids")) and parse((d.get("release") or {}).get("title") or "").several
 
 
 def item_keys(store, title_id: int, episode_ids: list[int]) -> list[tuple[int, int, int]]:

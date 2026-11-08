@@ -289,6 +289,21 @@ class Tick(Base):
         self.assertEqual(self.sched.cancel_upgrade(tid), 1)
         self.assertEqual(self.sched.tick()["searched"], 0)
 
+    def test_cancelling_an_upgrade_stops_its_donors(self):
+        self.build([self.movie_result()])
+        tid = self.movie()
+        self.add_file(tid, None, 6)
+        self.sched.ask_upgrade(tid)
+        did = self.store.insert("downloads", {"title_id": tid, "episode_ids": [], "purpose": "donor",
+                                              "release": {"title": "Movie.2020.VOSTFR"}, "state": "downloading",
+                                              "added_at": "x"})
+        other = self.store.insert("downloads", {"title_id": tid, "episode_ids": [], "purpose": "upgrade",
+                                                "release": {"title": "Movie.2020.MULTi"}, "state": "downloading",
+                                                "added_at": "x"})
+        self.sched.cancel_upgrade(tid)
+        self.assertEqual(self.store.get("downloads", did)["state"], "removed")
+        self.assertEqual(self.store.get("downloads", other)["state"], "downloading")
+
     def test_ask_upgrade_of_one_season(self):
         self.build()
         tid = self.store.upsert_title({"kind": "series", "tmdb_id": 9, "name": "Show", "original_language": "english",
