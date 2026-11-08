@@ -196,6 +196,34 @@ class ProwlarrKey(unittest.TestCase):
                 self.assertIsNone(self.prowlarr(indexers, [0.0]).indexer_field("privatetracker", "apikey"))
 
 
+class ProwlarrQueries(unittest.TestCase):
+    """Indexers match release names, which rarely carry accents: queries go without them."""
+
+    def queries(self, names):
+        from jellyboost_grab.choose import Target
+        from jellyboost_grab.prowlarr import Prowlarr
+        p = Prowlarr("http://prowlarr", "/nowhere")
+        sent = []
+        p.search = lambda q, cats: sent.append(q) or []
+        p.search_target(Target("episode", names, "english", season=6))
+        return sent
+
+    def test_accents_are_left_out(self):
+        self.assertEqual(self.queries(["90 Day Fiancé"]), ["90 Day Fiance"])
+        self.assertEqual(self.queries(["Le Fabuleux Destin d'Amélie Poulain"]), ["Le Fabuleux Destin d'Amelie Poulain"])
+        self.assertEqual(self.queries(["Cœur de pierre", "Smørrebrød"]), ["Coeur de pierre", "Smorrebrod"])
+
+    def test_one_query_for_a_name_with_and_without_accents(self):
+        self.assertEqual(self.queries(["90 Day Fiancé", "90 Day Fiance", "90 jours pour se marier"]),
+                         ["90 Day Fiance", "90 jours pour se marier"])
+
+    def test_other_scripts_are_kept(self):
+        from jellyboost_grab.prowlarr import query_text
+        for name in ("進撃の巨人", "ガンダム", "Бригада", "오징어 게임"):
+            with self.subTest(name):
+                self.assertEqual(query_text(name), name)
+
+
 class ApplyPage(unittest.TestCase):
     def cand(self, title):
         return Candidate(raw={"title": title}, release=parse(title))

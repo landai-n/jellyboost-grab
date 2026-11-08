@@ -52,6 +52,8 @@ jellyboost-grab does the whole job with our rules from the start: choose, downlo
 
 ## Choosing a release
 
+The Prowlarr search sends up to three of the title's names, accents left out (1.12.1): release names rarely carry them, and PublicTracker and PublicTracker5 answer "90 Day Fiancé" with little or nothing (27 results, none usable) where "90 Day Fiance" gets 215. Names in other scripts are sent as they are.
+
 For each candidate from a Prowlarr search, step by step:
 
 1. **Parse the title** with our own parser (`release.py`, standard library only): title and the alternative titles in parentheses, year, season and episodes, resolution, source, service, group. Then apply our language tags: `MULTi`, `VFF`, `VFQ`, `VFI`, `TRUEFRENCH`, `VOSTFR`, `SUBFRENCH`, `DUAL`, `DUBBED`, `NORDiC`… Reject releases for the wrong title, episode or resolution (1080p only).

@@ -5,6 +5,7 @@ import json
 import logging
 import threading
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -18,6 +19,20 @@ log = logging.getLogger("jellyboost-grab.prowlarr")
 
 MOVIES, TV = 2000, 5000
 MAX_QUERIES = 3
+# Latin letters that do not decompose into a plain letter and a mark
+_FOLD = {"œ": "oe", "Œ": "Oe", "æ": "ae", "Æ": "Ae", "ø": "o", "Ø": "O", "ß": "ss", "ł": "l", "Ł": "L",
+         "đ": "d", "Đ": "D", "ı": "i"}
+
+
+def query_text(name: str) -> str:
+    """A title as indexers match it: Latin letters without accents ("90 Day Fiancé" -> "90 Day Fiance").
+    Release names rarely carry accents, and PublicTracker or PublicTracker5 answer an accented query with little or nothing.
+    Only a character that folds to plain ASCII changes, so a Japanese or Cyrillic title keeps its own script."""
+    out = []
+    for ch in name:
+        base = "".join(c for c in unicodedata.normalize("NFKD", ch) if not unicodedata.combining(c))
+        out.append(base if base and base.isascii() else _FOLD.get(ch, ch))
+    return "".join(out)
 
 
 class Prowlarr:
@@ -95,7 +110,7 @@ class Prowlarr:
     def search_target(self, target: Target) -> list[dict]:
         queries: dict[str, str] = {}
         for name in target.names:
-            queries.setdefault(norm(name), name)
+            queries.setdefault(norm(name), query_text(name))
         queries.pop("", None)
         cats = [MOVIES if target.kind == "movie" else TV]
         seen: set[str] = set()
