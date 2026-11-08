@@ -11,7 +11,7 @@ import threading
 from datetime import datetime, timedelta, timezone
 from typing import Callable
 
-from . import combine, tiers
+from . import choose, combine, tiers
 
 from . import downloads as dl
 from .config import Conf
@@ -53,14 +53,16 @@ def streams_of(m: dict) -> tiers.Streams:
     return tiers.Streams(audio=list(s.get("audio", [])), subs=list(s.get("subs", [])))
 
 
-def judge(current: dict | None, new: tiers.Streams, new_tier: int, original_language: str | None) -> str | None:
-    """None to accept the file, else the reason to reject it (rules of BUILD.md)."""
+def judge(current: dict | None, new: tiers.Streams, new_tier: int, original_language: str | None,
+          sharper: bool = False) -> str | None:
+    """None to accept the file, else the reason to reject it (rules of BUILD.md). `sharper`: the file is 1080p and
+    the current one a 720p stand-in, so as good a tier is enough."""
     if not current:
         return None
     cur_tier = current.get("tier") or tiers.FLOOR
     cs = current.get("streams") or {}
     cur = tiers.Streams(audio=list(cs.get("audio", [])), subs=list(cs.get("subs", [])))
-    if new_tier >= cur_tier:
+    if new_tier > cur_tier or (new_tier == cur_tier and not sharper):
         return f"not better: {tiers.label(new_tier)} against {tiers.label(cur_tier)}"
     lost = tiers.lost(cur, new, original_language)
     if lost and cur_tier < tiers.FLOOR:
@@ -136,7 +138,10 @@ class Importer:
             entry.update(streams=streams.to_dict(), tier=tier, covers=tiers.covers(streams, title.get("original_language")))
             current = self.store.current_file(title["id"], ep["id"] if ep else None)
             hard = self._duration_problem(m, title, current)
-            reason = hard or judge(current, streams, tier, title.get("original_language"))
+            res = (parse(os.path.splitext(os.path.basename(v["path"]))[0]).resolution
+                   or parse((row.get("release") or {}).get("title") or "").resolution)
+            sharp = bool(current) and choose.sharper(res, current.get("scene_name"))
+            reason = hard or judge(current, streams, tier, title.get("original_language"), sharper=sharp)
             if reason and not hard and self._follows_season(row, title, ep, current, streams, tier):
                 reason = None  # as good, and it brings the episode in line with its season's release
             ready.append((entry, ep, v, side, m, streams, tier, current, reason, hard))

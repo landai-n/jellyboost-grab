@@ -218,6 +218,8 @@ class Searcher:
             for c in ranked:
                 if not c.rejected and not c.release.pack:
                     c.rejected = "not a season pack"
+        cur_res = parse(current.get("scene_name") or "").resolution if current else None
+        choose.hold_fallback(ranked, allowed=current is None or (cur_res is not None and cur_res <= choose.FALLBACK))
         viable = [c for c in ranked if not c.rejected]
         out: dict = {"counts": {"results": len(results), "viable": len(viable), "rejected": _count_rejected(ranked)}}
         if not viable:
@@ -237,7 +239,12 @@ class Searcher:
                 same = group and not c.release.pack and (c.release.group or "").lower() == group
                 # an episode the season's release can bring in line: as good is enough, the season becomes one release
                 follows = same and cur_group != group and c.estimate.likely_tier == cur_tier
-                if c.estimate.likely_tier >= cur_tier and not follows:
+                # as good in 1080p replaces a 720p stand-in
+                sharp = choose.sharper(c.release.resolution, current.get("scene_name") if current else None) \
+                    and c.estimate.likely_tier == cur_tier
+                if sharp:
+                    c.notes.append(f"{choose.RESOLUTION}p over the {cur_res}p file")
+                if c.estimate.likely_tier >= cur_tier and not follows and not sharp:
                     c.rejected = f"not better than {tiers.label(cur_tier)}"
                 elif group and not c.release.pack and not same:
                     c.notes.append(f"moves season {target.season} from {group} to {(c.release.group or '?').lower()}")

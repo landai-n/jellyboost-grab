@@ -24,6 +24,14 @@ class Parse(unittest.TestCase):
                          ("a couple of lies", 1, [], MULTI, "BYOR", True))
         self.assertTrue(r.pack)
 
+    def test_html_entities_are_decoded(self):
+        # PublicTracker's titles reach Prowlarr this way
+        r = parse("90 Day Fianc&eacute; 2014 S06 720p WEB x264 [i_c]")
+        self.assertEqual((r.name, r.season, r.resolution), ("90 day fiance", 6, 720))
+        self.assertTrue(r.pack)
+        self.assertTrue(matches(r, ["90 Day Fiancé"]))
+        self.assertEqual(parse("Law &amp; Order S01E01 1080p WEB").name, "law and order")
+
     def test_alternative_title_in_parentheses(self):
         r = parse("A.Couple.Of.Lies.S01e02.Vostfr.Nf.Web.X264 (Trouble échange)")
         self.assertEqual((r.name, r.alt_names, r.lang_class, r.service), ("a couple of lies", ["trouble echange"], VOSTFR, "NF"))
@@ -162,7 +170,38 @@ class Choose(unittest.TestCase):
     def test_screening(self):
         cands = [choose.screen(r, self.target()) for r in self.results()]
         self.assertEqual([c.rejected for c in cands],
-                         [None, None, "720p resolution", "another episode", "another title", "no seeders"])
+                         [None, None, None, "another episode", "another title", "no seeders"])  # 720p: hold_fallback
+
+    def test_720p_only_when_no_1080p_is_left(self):
+        cands = [choose.screen(r, self.target()) for r in self.results()]
+        choose.hold_fallback(cands, allowed=True)
+        self.assertEqual(cands[2].rejected, "720p resolution: a 1080p release exists")
+        alone = [choose.screen(self.results()[2], self.target())]
+        choose.hold_fallback(alone, allowed=True)
+        self.assertIsNone(alone[0].rejected)
+        self.assertIn("720p: no 1080p release found", alone[0].notes)
+        alone = [choose.screen(self.results()[2], self.target())]
+        choose.hold_fallback(alone, allowed=False)  # an upgrade of a 1080p file
+        self.assertEqual(alone[0].rejected, "720p resolution")
+
+    def test_other_resolutions_stay_rejected(self):
+        for title, why in (("A Couple of Lies S01E01 2160p WEB h265-X", "2160p resolution"),
+                           ("A Couple of Lies S01E01 480p WEB x264-X", "480p resolution"),
+                           ("A Couple of Lies S01E01 WEB x264-X", "unknown resolution")):
+            with self.subTest(title):
+                raw = {"title": title, "indexer": "x", "seeders": 5, "size": GB}
+                self.assertEqual(choose.screen(raw, self.target()).rejected, why)
+
+    def test_720p_ranks_after_1080p(self):
+        ranked = choose.rank([choose.screen(r, self.target()) for r in self.results()[1:3]], self.target(), [])
+        self.assertEqual([c.release.resolution for c in ranked], [1080, 720])
+
+    def test_sharper(self):
+        self.assertTrue(choose.sharper(1080, "A.Couple.of.Lies.S01E01.720p.WEB.h264-X"))
+        self.assertFalse(choose.sharper(1080, "A.Couple.of.Lies.S01E01.1080p.WEB.h264-X"))
+        self.assertFalse(choose.sharper(720, "A.Couple.of.Lies.S01E01.720p.WEB.h264-X"))
+        self.assertFalse(choose.sharper(1080, "A Couple of Lies - S01E01"))  # a renamed file says nothing
+        self.assertFalse(choose.sharper(1080, None))
 
     def test_a_program_posing_as_an_episode_is_rejected(self):
         # seen in Sonarr's queue on live

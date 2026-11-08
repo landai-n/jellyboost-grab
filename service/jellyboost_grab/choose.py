@@ -11,6 +11,8 @@ from . import meta
 from .release import Release, covers_episode, matches, parse
 
 RESOLUTION = 1080
+# 720p stands in only when no 1080p release is left (hold_fallback); a 1080p one replaces it later (sharper)
+FALLBACK = 720
 SOURCE_RANK = {"remux": 2, "bluray": 3, "webdl": 3, "web": 3, "webrip": 2, "hdtv": 1, "dvd": 0, None: 1}
 MB = 1024 * 1024
 EPISODE_SIZE = (150 * MB, 8 * 1024 * MB)
@@ -65,7 +67,9 @@ class Candidate:
         seeders = self.raw.get("seeders") or 0
         # without history of its own, a release ranks no better than its title promises (estimate.ranking_tier):
         # a known good release is not beaten by an unknown one's class average; a probe or an NFO settles it
-        return (round(e.ranking_tier, 1), -round(e.p_all, 1), self.penalty, -SOURCE_RANK.get(self.release.source, 1),
+        # a 720p release only stands in (hold_fallback): after every 1080p one, so reads and probes go to those first
+        return (self.release.resolution != RESOLUTION, round(e.ranking_tier, 1), -round(e.p_all, 1), self.penalty,
+                -SOURCE_RANK.get(self.release.source, 1),
                 -min(seeders, 30), -(self.raw.get("size") or 0))
 
     def to_dict(self) -> dict:
@@ -91,7 +95,7 @@ def screen(raw: dict, target: Target) -> Candidate:
         c.rejected = "another episode"
     elif target.kind == "movie" and r.season is not None:
         c.rejected = "a series"
-    elif r.resolution != RESOLUTION:
+    elif r.resolution not in (RESOLUTION, FALLBACK):
         c.rejected = f"{r.resolution}p resolution" if r.resolution else "unknown resolution"
     elif not (raw.get("seeders") or 0):
         c.rejected = "no seeders"
@@ -104,6 +108,28 @@ def screen(raw: dict, target: Target) -> Candidate:
         if size and count and not (low * count <= size <= high * count):
             c.rejected = "size out of range"
     return c
+
+
+def hold_fallback(cands: list[Candidate], allowed: bool) -> None:
+    """720p releases stay only when no 1080p release is left and `allowed` (nothing on disk, or a file no sharper
+    than 720p): otherwise rejected. A 720p release whose rejection is lifted is noted as a stand-in."""
+    full = any(not c.rejected and c.release.resolution == RESOLUTION for c in cands)
+    for c in cands:
+        if c.rejected or c.release.resolution != FALLBACK:
+            continue
+        if full:
+            c.rejected = f"{FALLBACK}p resolution: a {RESOLUTION}p release exists"
+        elif not allowed:
+            c.rejected = f"{FALLBACK}p resolution"
+        else:
+            c.notes.append(f"{FALLBACK}p: no {RESOLUTION}p release found")
+
+
+def sharper(new_resolution: int | None, current_scene: str | None) -> bool:
+    """Whether a 1080p release improves on the file we have because that file is below 1080p (a 720p stand-in), by
+    the file's release name; a name that gives no resolution says nothing."""
+    cur = parse(current_scene or "").resolution
+    return new_resolution == RESOLUTION and cur is not None and cur < RESOLUTION
 
 
 def apply_files(c: Candidate, files: list[dict]) -> None:

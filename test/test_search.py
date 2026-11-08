@@ -220,6 +220,33 @@ class CoupleOfLies(unittest.TestCase):
         self.assertIsNone(out["decision"]["pick"])
         self.assertTrue(all(c["rejected"] for c in out["decision"]["candidates"]))
 
+    def test_720p_stands_in_when_no_1080p_release_exists(self):
+        s, _ = searcher(self.store, [result("A Couple of Lies S01E01 720p WEB x264-X", "PublicTracker", 9, 700 * MB)])
+        out = s.decide(self.tid, 1, 1, reason="missing")
+        self.assertEqual(out["outcome"], "picked")
+        self.assertIn("720p: no 1080p release found", out["decision"]["pick"]["notes"])
+
+    def test_720p_is_left_out_when_a_1080p_release_exists(self):
+        s, _ = searcher(self.store, self.results + [result("A Couple of Lies S01E01 720p WEB x264-X", "PublicTracker", 90, 700 * MB)])
+        out = s.decide(self.tid, 1, 1, reason="missing")
+        self.assertEqual(out["decision"]["pick"]["title"], GRACE)
+        self.assertEqual(out["decision"]["counts"]["rejected"].get("720p resolution: a 1080p release exists"), 1)
+
+    def test_1080p_as_good_replaces_a_720p_file(self):
+        s, _ = searcher(self.store, self.results)
+        likely = s.decide(self.tid, 1, 1)["decision"]["pick"]["estimate"]["likelyTier"]
+        add_file(self.store, self.tid, self.ids[(1, 1)], "A.Couple.of.Lies.S01E01.720p.WEB.x264-X", {"audio": ["swedish"], "subs": []}, tier=likely)
+        out = s.decide(self.tid, 1, 1, reason="upgrade")
+        self.assertEqual((out["outcome"], out["decision"]["pick"]["title"]), ("picked", GRACE))
+        self.assertIn("1080p over the 720p file", out["decision"]["pick"]["notes"])
+
+    def test_an_upgrade_of_a_1080p_file_takes_no_720p(self):
+        add_file(self.store, self.tid, self.ids[(1, 1)], "A.Couple.of.Lies.S01E01.1080p.WEB.x264-X", {"audio": ["swedish"], "subs": []}, tier=6)
+        s, _ = searcher(self.store, [result("A Couple of Lies S01E01 MULTi 720p WEB x264-X", "PublicTracker", 9, 700 * MB)])
+        out = s.decide(self.tid, 1, 1, reason="upgrade")
+        self.assertEqual(out["outcome"], "no-results")
+        self.assertEqual(out["decision"]["candidates"][0]["rejected"], "720p resolution")
+
     def test_upgrade_picks_when_expected_better(self):
         s, _ = searcher(self.store, self.results)
         likely = s.decide(self.tid, 1, 1)["decision"]["pick"]["estimate"]["likelyTier"]

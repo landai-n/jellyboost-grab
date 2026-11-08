@@ -12,7 +12,7 @@ import threading
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from . import tiers
+from . import choose, tiers
 from .dubbing import item_keys
 from .release import parse
 from .search import aired, parse_time, utcnow
@@ -187,7 +187,7 @@ class Scheduler:
                  for r in self.store.q("SELECT title_id, season, episode FROM schedule WHERE upgrade_at IS NOT NULL")}
         for t in self.store.q(
                 "SELECT t.id, t.wanted, t.release_date, t.original_language, t.dubs,"
-                " f.id fid, f.tier ftier,"
+                " f.id fid, f.tier ftier, f.scene_name fscene,"
                 " EXISTS (SELECT 1 FROM files a WHERE a.title_id=t.id AND a.episode_id IS NULL AND a.state='archived') archived"
                 " FROM titles t LEFT JOIN files f ON f.title_id=t.id AND f.episode_id IS NULL AND f.state='current'"
                 " WHERE t.kind='movie'"):
@@ -197,7 +197,8 @@ class Scheduler:
                 rel = parse_time(t["release_date"])
                 if t["wanted"] and (rel is None or rel <= now):
                     out.append(Item(t["id"], MOVIE, MOVIE, None, "missing"))
-            elif (tiers.effective_of(t["ftier"], t) or 0) > 1 and (auto or (t["id"], MOVIE, MOVIE) in asked):
+            elif (tiers.effective_of(t["ftier"], t) or 0) > 1 and (auto or (t["id"], MOVIE, MOVIE) in asked) \
+                    or _stand_in(t["fscene"]):
                 out.append(Item(t["id"], MOVIE, MOVIE, None, "upgrade"))
         targets = {}
         for r in self.store.q("SELECT key, value FROM kv WHERE key LIKE 'season:%'"):
@@ -216,6 +217,8 @@ class Scheduler:
                     continue
                 if e["wanted"] and aired(e["air_date"], now):
                     out.append(Item(e["title_id"], e["season"], e["episode"], e["id"], "missing"))
+            elif _stand_in(e["fscene"]):  # a 720p stand-in: the 1080p release is looked for even without upgrades
+                out.append(Item(e["title_id"], e["season"], e["episode"], e["id"], "upgrade"))
             elif not (auto or (e["title_id"], e["season"], e["episode"]) in asked):
                 continue
             elif (tiers.effective_of(e["ftier"], e) or 0) > 1:  # below the best that exists for it
@@ -472,6 +475,11 @@ class Scheduler:
                         self._set(title_id, sea["season"], ep["episode"], now, 0, "requested")
         self.store.event("requested", title_id, type=kind, tmdbId=tmdb_id, seasons=seasons, requestedBy=requested_by)
         return self.store.get("titles", title_id)
+
+
+def _stand_in(scene: str | None) -> bool:
+    """A file taken in 720p because no 1080p release was found (choose.hold_fallback)."""
+    return choose.sharper(choose.RESOLUTION, scene)
 
 
 def _in(values) -> str:

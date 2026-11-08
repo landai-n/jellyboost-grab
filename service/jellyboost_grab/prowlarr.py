@@ -26,7 +26,8 @@ _FOLD = {"œ": "oe", "Œ": "Oe", "æ": "ae", "Æ": "Ae", "ø": "o", "Ø": "O", "
 
 def query_text(name: str) -> str:
     """A title as indexers match it: Latin letters without accents ("90 Day Fiancé" -> "90 Day Fiance").
-    Release names rarely carry accents, and PublicTracker or PublicTracker5 answer an accented query with little or nothing.
+    Indexers match letters as typed: most release names carry no accents, so the plain query finds them (PublicTracker5
+    answers "90 Day Fiancé" with 7 results, "90 Day Fiance" with 95); search_target also sends the name as written.
     Only a character that folds to plain ASCII changes, so a Japanese or Cyrillic title keeps its own script."""
     out = []
     for ch in name:
@@ -108,15 +109,21 @@ class Prowlarr:
         return out if isinstance(out, list) else []
 
     def search_target(self, target: Target) -> list[dict]:
-        queries: dict[str, str] = {}
+        names: dict[str, str] = {}
         for name in target.names:
-            queries.setdefault(norm(name), query_text(name))
-        queries.pop("", None)
+            names.setdefault(norm(name), name)
+        names.pop("", None)
+        # each name without accents, and also as written when it has some: PublicTracker matches only the exact
+        # letters (its "90 Day Fiancé 2014 S06" pack is missing from the 100 results "90 Day Fiance" gets)
+        picked: list[str] = []
+        for name in list(names.values())[:MAX_QUERIES]:
+            for q in (query_text(name), name):
+                if q not in picked:
+                    picked.append(q)
         cats = [MOVIES if target.kind == "movie" else TV]
         seen: set[str] = set()
         out: list[dict] = []
         failed = 0
-        picked = list(queries.values())[:MAX_QUERIES]
         for q in picked:
             try:
                 results = self.search(q, cats)

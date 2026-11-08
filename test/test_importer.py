@@ -345,6 +345,12 @@ class Judge(unittest.TestCase):
     def cur(self, tier, streams):
         return {"tier": tier, "streams": streams}
 
+    def test_as_good_in_1080p_replaces_a_720p_stand_in(self):
+        new = tiers.Streams(audio=["swedish"], subs=["english"])
+        self.assertIsNone(importer.judge(self.cur(3, {"audio": ["swedish"], "subs": ["english"]}), new, 3, "swedish", sharper=True))
+        self.assertIn("not better", importer.judge(self.cur(3, {"audio": ["swedish"], "subs": ["english"]}), new, 4, "swedish",
+                                                   sharper=True))
+
     def test_rules(self):
         new = tiers.Streams(audio=["swedish"], subs=["english"])
         self.assertIsNone(importer.judge(None, new, 6, "swedish"))

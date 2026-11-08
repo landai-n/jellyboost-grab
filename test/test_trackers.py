@@ -208,14 +208,24 @@ class ProwlarrQueries(unittest.TestCase):
         p.search_target(Target("episode", names, "english", season=6))
         return sent
 
-    def test_accents_are_left_out(self):
-        self.assertEqual(self.queries(["90 Day Fiancé"]), ["90 Day Fiance"])
-        self.assertEqual(self.queries(["Le Fabuleux Destin d'Amélie Poulain"]), ["Le Fabuleux Destin d'Amelie Poulain"])
-        self.assertEqual(self.queries(["Cœur de pierre", "Smørrebrød"]), ["Coeur de pierre", "Smorrebrod"])
+    def test_a_name_with_accents_goes_without_them_then_as_written(self):
+        self.assertEqual(self.queries(["90 Day Fiancé"]), ["90 Day Fiance", "90 Day Fiancé"])
+        self.assertEqual(self.queries(["Cœur de pierre", "Smørrebrød"]),
+                         ["Coeur de pierre", "Cœur de pierre", "Smorrebrod", "Smørrebrød"])
 
-    def test_one_query_for_a_name_with_and_without_accents(self):
+    def test_a_name_without_accents_goes_once(self):
+        self.assertEqual(self.queries(["The Wire"]), ["The Wire"])
+
+    def test_names_that_differ_only_by_accents_count_once(self):
         self.assertEqual(self.queries(["90 Day Fiancé", "90 Day Fiance", "90 jours pour se marier"]),
-                         ["90 Day Fiance", "90 jours pour se marier"])
+                         ["90 Day Fiance", "90 Day Fiancé", "90 jours pour se marier"])
+
+    def test_three_names_at_most(self):
+        self.assertEqual(self.queries(["Amélie", "Le Fabuleux Destin d'Amélie Poulain", "Die fabelhafte Welt der Amélie",
+                                       "Il favoloso mondo di Amélie"]),
+                         ["Amelie", "Amélie", "Le Fabuleux Destin d'Amelie Poulain",
+                          "Le Fabuleux Destin d'Amélie Poulain", "Die fabelhafte Welt der Amelie",
+                          "Die fabelhafte Welt der Amélie"])
 
     def test_other_scripts_are_kept(self):
         from jellyboost_grab.prowlarr import query_text

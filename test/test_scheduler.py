@@ -274,6 +274,15 @@ class Tick(Base):
         self.clock.t += timedelta(days=31)
         self.assertEqual(self.sched.tick()["searched"], 0)
 
+    def test_a_720p_stand_in_is_searched_again_without_being_asked(self):
+        self.build([self.movie_result()])
+        tid = self.movie()
+        self.add_file(tid, None, 1, name="Movie.2000.720p.WEB.x264-GRP")
+        self.assertEqual(self.sched.tick()["searched"], 1)
+        other = self.movie("Other", 2001)
+        self.add_file(other, None, 1, name="Other.2001.1080p.WEB.x264-GRP")
+        self.assertNotIn(other, [it.title_id for it in self.sched._eligible()])
+
     def test_nothing_to_upgrade_at_tier_1(self):
         self.build()
         tid = self.movie()

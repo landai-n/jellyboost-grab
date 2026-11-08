@@ -2,6 +2,7 @@
 Pure functions, no I/O."""
 from __future__ import annotations
 
+import html
 import re
 import unicodedata
 from dataclasses import dataclass, field
@@ -101,7 +102,8 @@ def norm(text: str | None) -> str:
 
 
 def parse(title: str) -> Release:
-    raw = title.strip()
+    # PublicTracker's titles reach Prowlarr with HTML entities ("90 Day Fianc&eacute; 2014 S06"), read as words
+    raw = html.unescape(title).strip()
     alts = [norm(x) for x in re.findall(r"\(([^()]*[A-Za-z][^()]*)\)", raw) if not _YEAR.fullmatch(x.strip())]
     body = re.sub(r"\(([^()]*[A-Za-z][^()]*)\)", " ", raw)  # alternative titles in parentheses
     body = re.sub(r"\.(mkv|mp4|avi|torrent)$", "", body, flags=re.IGNORECASE)
