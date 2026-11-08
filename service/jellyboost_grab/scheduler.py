@@ -103,10 +103,14 @@ class Scheduler:
 
     def _after_import(self, d: dict) -> None:
         """Imported: done, unless the file is still below tier 1, then an upgrade search is due now (searched only
-        when upgrades are on or one was asked for)."""
+        when upgrades are on or one was asked for). An episode of the download that still has no file (its own file
+        was rejected) is missing still: searched again on the ladder."""
         for item_row in self._items_of(d):
             tid, season, episode, ep_id = item_row
             f = self.store.current_file(tid, ep_id)
+            if f is None:
+                self._backoff([item_row], "rejected")
+                continue
             low = bool(f and f.get("tier") is not None and f["tier"] > 1)
             self._set(tid, season, episode, self._now() if low else self._now() + NOTHING_BETTER, 0, "imported")
             if not low:

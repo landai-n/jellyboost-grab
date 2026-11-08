@@ -23,6 +23,9 @@ log = logging.getLogger("jellyboost-grab.importer")
 
 DURATION_TOLERANCE = 0.10
 MIN_DURATION = 60.0
+# A series' TMDB runtime is a typical episode, and TMDB lists double-length episodes (premieres, finales, reunions) at
+# that length too (90 Day Fiancé S06: 86-min files, 43 min on TMDB): against it a longer file is fine up to this much.
+EPISODE_STRETCH = 2.5
 SPACE_MARGIN = 1.1
 BAD_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 
@@ -294,8 +297,13 @@ class Importer:
         d = m.get("duration")
         if not d or d < MIN_DURATION:
             return f"duration {d} is too short"
-        ref = (current or {}).get("duration") or (float(title["runtime"]) * 60 if title.get("runtime") else None)
-        if ref and abs(d - ref) > ref * DURATION_TOLERANCE:
+        longest = 1 + DURATION_TOLERANCE
+        ref = (current or {}).get("duration")  # the file it replaces: measured, the same cut
+        if not ref and title.get("runtime"):
+            ref = float(title["runtime"]) * 60
+            if title["kind"] != "movie":
+                longest = EPISODE_STRETCH
+        if ref and not ref * (1 - DURATION_TOLERANCE) <= d <= ref * longest:
             return f"duration {d / 60:.0f} min against {ref / 60:.0f} min expected"
         return None
 

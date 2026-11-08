@@ -136,6 +136,7 @@ When no single release reaches the household's required tier, jellyboost-grab bu
 - **Download and import:**
   - Deluge with label `jellyboost-grab`.
   - When the download finishes, measure it. **If it's lower than expected,** it goes on the blocklist with the tracks it held (which feeds "past releases"), and the next candidate is tried.
+  - A file must also last as long as expected: within 10% of the file it replaces, else of TMDB's runtime. A series' TMDB runtime is a typical episode, and TMDB lists double-length episodes at it too (90 Day Fiancé S06: 86-min files, 43 min on TMDB), so against it an episode may run up to 2.5 times longer (1.12.3). An episode whose file is rejected while others of the same pack get in is still missing and searched again on the backoff (1.12.3; it used to wait 30 days as "imported").
   - **Otherwise** it's **copied** into the library. Downloads are on another disk (`/mnt/downloads` on the NVMe, the library on the main volume), so hard links aren't possible; Deluge keeps seeding the original.
   - The layout stays as today, so Jellyfin sees no change: `series/<Title>/Season N/<release name>.mkv` and `movies/<Title> (<year>)/…`. Sidecar subtitles come along.
   - Jellyfin is then asked to scan that folder only.

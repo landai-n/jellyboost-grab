@@ -505,6 +505,21 @@ class Importing(Base):
         self.assertEqual((self.importer.ran, done["imported"]), ([did], 1))
         self.assertEqual(self.schedule(tid)["last_outcome"], "no-results")  # tier 3: upgrade search ran at once
 
+    def test_episode_whose_file_was_rejected_is_searched_again(self):
+        # a season pack imported in part (the other files' durations rejected): the rest is still missing
+        self.build([])
+        tid = self.store.upsert_title({"kind": "series", "tmdb_id": 77, "name": "Show", "original_language": "english",
+                                       "names": ["Show"], "wanted": 1, "source": "request"})
+        e1, e2 = (self.store.upsert_episode(tid, 1, n, {"wanted": 1, "air_date": "2020-01-01"}) for n in (1, 2))
+        self.store.insert("downloads", {"title_id": tid, "episode_ids": [e1, e2], "search_id": None, "purpose": "missing",
+                                        "release": {}, "state": "completed", "added_at": "2026-11-05T00:00:00+00:00"})
+        self.add_file(tid, e1, 1)  # only E01 got in
+        self.sched._import_completed({"imported": 0})
+        got = self.schedule(tid, 1, 1)
+        self.assertEqual((got["last_outcome"], parse_time(got["next_at"]) - self.clock.t), ("imported", timedelta(days=30)))
+        got = self.schedule(tid, 1, 2)
+        self.assertEqual((got["last_outcome"], parse_time(got["next_at"]) - self.clock.t), ("rejected", timedelta(hours=1)))
+
     def test_import_error_marks_failed_and_continues(self):
         self.build([])
         tid = self.movie(wanted=0)

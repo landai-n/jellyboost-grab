@@ -171,6 +171,23 @@ class Run(Base):
         self.assertEqual(r["state"], "rejected")
         self.assertIn("duration", r["reason"])
 
+    def test_long_episode_against_the_typical_runtime(self):
+        # TMDB lists a double-length episode at the series' usual 43 min: an 86-min file is that episode
+        self.store.update("titles", self.series["id"], {"runtime": 43})
+        rel = "Show.S01E01.1080p.WEB-GRP"
+        for minutes, state in ((86, "imported"), (120, "rejected"), (30, "rejected")):
+            with self.subTest(minutes=minutes):
+                self.store.x("DELETE FROM files")
+                self.measures[f"{rel}.mkv"] = {"streams": FULL, "duration": minutes * 60.0}
+                did = self.download(self.series, [self.eps[1]], [(f"{rel}.mkv", "video")], release=rel)
+                self.assertEqual(self.imp.run(did)["state"], state)
+
+    def test_long_movie_still_rejected_against_its_runtime(self):
+        self.store.update("titles", self.movie["id"], {"runtime": 100})
+        self.measures[f"{TITLE}.mkv"] = {"streams": FULL, "duration": 150 * 60.0}
+        did = self.download(self.movie, [], [(f"{TITLE}.mkv", "video")])
+        self.assertEqual(self.imp.run(did)["state"], "rejected")
+
     def test_missing_item_accepts_any_file_with_video(self):
         self.measures[f"{TITLE}.mkv"] = {"streams": {"audio": ["english"], "subs": []}}
         did = self.download(self.movie, [], [(f"{TITLE}.mkv", "video")])
