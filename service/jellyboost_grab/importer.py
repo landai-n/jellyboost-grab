@@ -341,15 +341,28 @@ class Importer:
             folder = title.get("folder")
             if folder:
                 return self._mapped(folder)
-            name = clean(title["name"]) + (f" ({title['year']})" if title.get("year") else "")
-            return os.path.join(self._root(), self.conf.movies_dir, name)
-        base = self._mapped(title["folder"]) if title.get("folder") else os.path.join(self._root(), self.conf.series_dir, clean(title["name"]))
+            return self.new_folder(os.path.join(self._root(), self.conf.movies_dir), title)
+        base = self._mapped(title["folder"]) if title.get("folder") else self.new_folder(os.path.join(self._root(), self.conf.series_dir), title)
         season = ep["season"]
         if os.path.isdir(base):
             for d in sorted(os.listdir(base)):
                 if re.fullmatch(rf"(?i)season 0*{season}", d) and os.path.isdir(os.path.join(base, d)):
                     return os.path.join(base, d)
         return os.path.join(base, f"Season {season}")
+
+    @staticmethod
+    def new_folder(parent: str, title: dict) -> str:
+        """The folder of a title that has none yet: `<Name> (<year>) [tmdbid-<id>]`, so that Jellyfin looks the title up by
+        its TMDB id instead of guessing from the name (it once matched "100 Days of Deception" to Highlander). A folder
+        already there under the untagged name (`<Name> (<year>)`, or `<Name>` for a series, the layout before 1.14.0)
+        is kept, never doubled."""
+        name = clean(title["name"])
+        dated = name + (f" ({title['year']})" if title.get("year") else "")
+        legacy = [dated] + ([name] if title["kind"] == "series" and dated != name else [])
+        for n in legacy:
+            if os.path.isdir(os.path.join(parent, n)):
+                return os.path.join(parent, n)
+        return os.path.join(parent, dated + (f" [tmdbid-{title['tmdb_id']}]" if title.get("tmdb_id") else ""))
 
     @staticmethod
     def scene_name(path: str, row: dict) -> str:

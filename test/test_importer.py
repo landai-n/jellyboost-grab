@@ -84,13 +84,13 @@ class Run(Base):
                             likely=1)
         r = self.imp.run(did)
         self.assertEqual(r["state"], "imported")
-        folder = os.path.join(self.lib, "movies", "Movie (2020)")
+        folder = os.path.join(self.lib, "movies", "Movie (2020) [tmdbid-1]")
         self.assertEqual(sorted(os.listdir(folder)), [f"{TITLE}.en.srt", f"{TITLE}.fr.forced.srt", f"{TITLE}.mkv"])
         f = self.store.current_file(self.movie["id"], None)
         self.assertEqual((f["path"], f["origin"], f["download_id"], f["tier"], f["scene_name"]),
                          (os.path.join(folder, f"{TITLE}.mkv"), "grab", did, 1, TITLE))
         self.assertEqual(self.store.get("downloads", did)["state"], "imported")
-        self.assertEqual(self.jf.refreshed, [["/media/movies/Movie (2020)"]])
+        self.assertEqual(self.jf.refreshed, [["/media/movies/Movie (2020) [tmdbid-1]"]])
         self.assertEqual(self.store.events()[-1]["kind"], "imported")
         rel = self.store.reliability("group")["group:grp"]
         self.assertEqual((rel["imported"], rel["honest"], rel["overpromised"]), (1, 1, 0))
@@ -193,6 +193,23 @@ class Run(Base):
         did = self.download(self.movie, [], [(f"{TITLE}.mkv", "video")])
         self.assertEqual(self.imp.run(did)["state"], "imported")
 
+    def test_new_folders_carry_year_and_tmdb_id(self):
+        """Jellyfin looks a tagged folder up by its TMDB id instead of guessing from the name."""
+        self.store.update("titles", self.series["id"], {"year": 2026})
+        series = self.store.get("titles", self.series["id"])
+        self.assertEqual(self.imp.dest_dir(series, {"season": 1}, None),
+                         os.path.join(self.lib, "series", "Show (2026) [tmdbid-2]", "Season 1"))
+        self.assertEqual(self.imp.dest_dir(self.movie, None, None), os.path.join(self.lib, "movies", "Movie (2020) [tmdbid-1]"))
+
+    def test_untagged_folder_already_there_is_kept(self):
+        """A folder made before 1.14.0 is reused, never doubled by a tagged one."""
+        self.store.update("titles", self.series["id"], {"year": 2026})
+        series = self.store.get("titles", self.series["id"])
+        os.makedirs(os.path.join(self.lib, "series", "Show", "Season 01"))
+        os.makedirs(os.path.join(self.lib, "movies", "Movie (2020)"))
+        self.assertEqual(self.imp.dest_dir(series, {"season": 1}, None), os.path.join(self.lib, "series", "Show", "Season 01"))
+        self.assertEqual(self.imp.dest_dir(self.movie, None, None), os.path.join(self.lib, "movies", "Movie (2020)"))
+
     def test_no_video_stream_rejected(self):
         self.measures[f"{TITLE}.mkv"] = {"streams": FULL, "video": False}
         did = self.download(self.movie, [], [(f"{TITLE}.mkv", "video")])
@@ -287,7 +304,7 @@ class Run(Base):
         self.conf.import_root = os.path.join(self.tmp.name, "test-root")
         did = self.download(self.movie, [], [(f"{TITLE}.mkv", "video")])
         self.imp.run(did)
-        self.assertTrue(os.path.exists(os.path.join(self.conf.import_root, "movies", "Movie (2020)", f"{TITLE}.mkv")))
+        self.assertTrue(os.path.exists(os.path.join(self.conf.import_root, "movies", "Movie (2020) [tmdbid-1]", f"{TITLE}.mkv")))
         self.assertFalse(os.path.exists(os.path.join(self.lib, "movies")))
         self.assertEqual(self.jf.refreshed, [])
 
