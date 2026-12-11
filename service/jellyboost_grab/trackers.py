@@ -76,11 +76,25 @@ def _text(fragment: str) -> str:
     return "\n".join(line.strip() for line in s.replace("\r", "").split("\n") if line.strip())
 
 
-def _bbcode_text(text: str) -> str:
-    """Visible text of a BBCode (or HTML) presentation: images, videos and tags dropped, lines kept."""
-    s = re.sub(r"(?is)\[(img|video)[^\]]*\].*?\[/\1\]", "", text or "")
-    s = re.sub(r"(?i)\[/?[a-z*]+(?:=[^\]]*)?\]", "", s)
-    return _text(s)
+def _presentation_text(fragment: str) -> str:
+    """Visible text of an HTML presentation whose tracks are in tables: one row a line, its cells apart, without the
+    row's number or a heading's pictogram ("Langue(s)", then "Français | 5.1 | EAC3"). A table's header row stands
+    for its heading, which may be a picture: "Langue | Canaux | Codec" reads "Langues", "Langue | Format | Type"
+    reads "Sous-titres"."""
+    s = re.sub(r"(?is)</t[dh]>\s*<t[dh]\b[^>]*>", " | ", fragment or "")
+    lines = []
+    for line in _text(s).split("\n"):
+        line = re.sub(r"^(?:\d+ \|\s+|[^\w(\[]+)|[^\w)\].%]+$", "", line)
+        if re.match(r"(?i)langue \| ", line):
+            line = "Sous-titres" if re.search(r"(?i)\| (?:format|type)\b", line) else "Langues"
+        if line:
+            lines.append(line)
+    return "\n".join(lines)
+
+
+def _nfo_text(text: str) -> str:
+    """An NFO the API gives with its frame's characters lost (U+FFFD): the words they are stuck to are dropped."""
+    return "\n".join(" ".join(w for w in line.split() if "\ufffd" not in w) for line in (text or "").split("\n"))
 
 
 _SCENE = re.compile(r"^[\w.\-()\[\]+]+-?[\w]*$")
@@ -219,17 +233,17 @@ class DescriptionPage(Connector):
         return Page(name, "\n".join(lines[1:] if name else lines), None)
 
 
-class KeyedApi(Connector):
-    """A private tracker's API (`<api>/<slug>`, the slug from the result's page), with the account's API key (the one
-    Prowlarr searches with): a release's presentation, where uploaders list the audio and subtitle tracks ("Langues",
-    "Sous-titres", "AUDIO 1...: Anglais"), and its NFO and files when it has them. Without a key there is nothing to
-    read: the website needs a login. At most one request a second."""
+class C411(Connector):
+    """C411's API (`<API>/<id>`, the id from the result's page: a release's info hash), with the account's API key
+    (the one Prowlarr searches with): the release's name, its NFO, its presentation, whose tables list the audio and
+    subtitle tracks ("Langue(s)", "Sous-titre(s)"), and its files. Without a key there is nothing to read: the website
+    needs a login. At most one request a second. The API's address may be given, should the site move."""
+    API = "https://c411.org/api/torrents"
     max_reads = 30                      # one request a second
-    needs_api = True
 
     def __init__(self, indexer: str, api: str, key: Callable[[], str], gap: float = 1.0, sleep=time.sleep,
                  clock=time.monotonic):
-        super().__init__(indexer, api)
+        super().__init__(indexer, api or self.API)
         self.key, self.gap, self._sleep, self._clock = key, gap, sleep, clock
         self._lock = threading.Lock()
         self._last: float | None = None
@@ -250,22 +264,25 @@ class KeyedApi(Connector):
                 self._last = self._clock()
         if not isinstance(d, dict):
             return None
-        parts = [d.get("nfo") or "", _bbcode_text(d.get("classic_description") or ""), d.get("extra_info") or ""]
+        meta = d.get("metadata") if isinstance(d.get("metadata"), dict) else {}
+        parts = [_nfo_text(str(meta.get("nfoContent") or "")), _presentation_text(str(d.get("description") or ""))]
         files = []
         for f in d.get("files") or []:
-            if isinstance(f, dict) and (f.get("path") or f.get("name")):
-                files.append({"path": f.get("path") or f.get("name"), "size": int(f.get("size") or f.get("length") or 0)})
-        return Page(None, "\n".join(p for p in parts if p.strip()), files or None)
+            path = f.get("path") if isinstance(f, dict) else None
+            path = "/".join(str(p) for p in path) if isinstance(path, list) else str(path or "")
+            if path:
+                files.append({"path": path, "size": _int(f.get("length") or f.get("size"))})
+        return Page(_scene_name(str(d.get("name") or "")), "\n".join(p for p in parts if p.strip()), files or None)
 
 
 KINDS: dict[str, type[Connector]] = {"json-api": JsonApi, "file-list": FileListPage, "description": DescriptionPage,
-                                    "keyed-api": KeyedApi}
+                                    "c411": C411}
 
 
 def connectors(spec: str, key: Callable[[str], str] | None = None) -> tuple[Connector, ...]:
     """The connectors `spec` (JBG_PAGE_TRACKERS) sets up: comma-separated `<Prowlarr indexer>=<kind>`, followed by the
-    API's address for the kinds that read one (`My Tracker=keyed-api https://tracker.example/api/torrents`). A keyed
-    API needs `key`, which gives the API key of an indexer; without it that tracker has no connector. An entry that
+    API's address for the kinds that read one (`My Tracker=json-api https://api.tracker.example, C411=c411`). C411
+    needs `key`, which gives the API key of an indexer; without it that tracker has no connector. An entry that
     cannot be read is logged and left out."""
     out: list[Connector] = []
     for entry in (spec or "").split(","):
@@ -277,9 +294,9 @@ def connectors(spec: str, key: Callable[[str], str] | None = None) -> tuple[Conn
         if not indexer or cls is None or (cls.needs_api and not api):
             log.warning("JBG_PAGE_TRACKERS: %r is not <indexer>=<kind>[ <API address>], kind one of %s",
                         entry.strip(), ", ".join(KINDS))
-        elif cls is KeyedApi:
+        elif cls is C411:
             if key is not None:
-                out.append(KeyedApi(indexer, api, lambda indexer=indexer: key(indexer)))
+                out.append(C411(indexer, api, lambda indexer=indexer: key(indexer)))
         else:
             out.append(cls(indexer, api))
     return tuple(out)

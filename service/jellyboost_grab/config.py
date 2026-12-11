@@ -83,7 +83,7 @@ class Conf:
     # ---- private trackers (ratio): a public release wins at equal quality, upgrades take checked single releases only,
     # and what is downloaded from them seeds at least until either minimum is reached, then until Deluge's queue stops it
     private_indexers: str = ""        # comma-separated Prowlarr indexer names
-    private_tracker_api_key: str = ""  # a keyed tracker API's key (page_trackers), set on the dashboard; empty: Prowlarr's
+    private_tracker_api_key: str = ""  # C411's API key (page_trackers), set on the dashboard; empty: Prowlarr's
     private_seed_ratio: float = 1.0
     private_seed_hours: float = 72
     seed_min_free_gb: float = 50      # below this on the downloads disk, the oldest seeds past their minimum go first

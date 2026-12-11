@@ -62,7 +62,7 @@ SETTINGS = [
             "takes only a checked single release from them, never a season pack."),
     Setting("private_tracker_api_key", "privateTrackerApiKey", "private", "Private tracker API key",
             "Lets grab read a private tracker's release presentations (the tracks they list) for its candidates, on "
-            "the tracker JBG_PAGE_TRACKERS reads with a keyed API. Leave empty to use the key of its Prowlarr indexer.",
+            "C411 (the `c411` tracker of JBG_PAGE_TRACKERS). Leave empty to use the key of its Prowlarr indexer.",
             secret=True),
     Setting("private_seed_hours", "privateSeedHours", "private", "Minimum seeding time",
             "A download from a private tracker is never removed before it has seeded this long or reached the ratio "

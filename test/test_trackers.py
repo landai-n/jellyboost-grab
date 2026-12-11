@@ -16,7 +16,7 @@ from test_search import GB, make_store, result, searcher  # noqa: E402
 
 FIXTURES = os.path.join(HERE, "fixtures", "trackers")
 PAGE_TRACKERS = ("PublicTracker=json-api https://api.public-tracker.example, PublicTracker2=file-list, "
-                 "PublicTracker3=description, PrivateTracker=keyed-api https://private-tracker.example/api/torrents")
+                 "PublicTracker3=description, C411=c411")
 PUBLIC = trackers.connectors(PAGE_TRACKERS)
 
 
@@ -55,14 +55,14 @@ class Connectors(unittest.TestCase):
         self.assertIsInstance(trackers.connector_for({"indexer": "publictracker2"}, PUBLIC), trackers.FileListPage)
         self.assertIsInstance(trackers.connector_for({"indexer": "PublicTracker3"}, PUBLIC), trackers.DescriptionPage)
         self.assertIsNone(trackers.connector_for({"indexer": "x", "infoUrl": "https://public-tracker2.example/view/1"}, PUBLIC))
-        self.assertIsNone(trackers.connector_for({"indexer": "PrivateTracker"}, PUBLIC))  # no key reader given
+        self.assertIsNone(trackers.connector_for({"indexer": "C411"}, PUBLIC))  # no key reader given
 
     def test_set_up_from_the_setting(self):
         got = trackers.connectors(PAGE_TRACKERS, lambda indexer: "k")
         self.assertEqual([(type(c), c.name, c.api) for c in got],
                          [(trackers.JsonApi, "PublicTracker", "https://api.public-tracker.example"),
                           (trackers.FileListPage, "PublicTracker2", ""), (trackers.DescriptionPage, "PublicTracker3", ""),
-                          (trackers.KeyedApi, "PrivateTracker", "https://private-tracker.example/api/torrents")])
+                          (trackers.C411, "C411", "https://c411.org/api/torrents")])
 
     def test_an_entry_that_cannot_be_read_is_left_out(self):
         with self.assertLogs("jellyboost-grab.trackers", "WARNING"):
@@ -148,61 +148,82 @@ class Connectors(unittest.TestCase):
         self.assertEqual(trackers.Page.from_dict(json.loads(json.dumps(page.to_dict()))), page)
 
 
-PRIVATE_SLUG = "the-hunger-games-mockingjay-part-1-2014-multi-truefrench-1080p-bluray-x264-airline-hunger-games-la-revolte-partie-1-ec2185fb"
+C411_ID = "5cb1fb42c8799e7651077ebb175e945d50f2a24c"
 
 
-class KeyedApiConnector(unittest.TestCase):
-    """PrivateTracker's API, with the account's key: the uploader's presentation lists the tracks."""
+class C411Connector(unittest.TestCase):
+    """C411's API, with the account's key: the release's name, NFO, presentation and files."""
 
     def connector(self, key="k3y", sleeps=None):
-        return trackers.KeyedApi("PrivateTracker", "https://private-tracker.example/api/torrents/", lambda: key,
+        return trackers.C411("C411", "", lambda: key,
                                  sleep=(sleeps.append if sleeps is not None else lambda s: None))
 
     def web(self, slug, name):
-        return FakeWeb({f"https://private-tracker.example/api/torrents/{slug}?apikey=k3y": fixture(name)})
+        return FakeWeb({f"https://c411.org/api/torrents/{slug}?apikey=k3y": fixture(name)})
 
-    def read(self, fixture_name, slug="x-1"):
-        r = {"indexer": "PrivateTracker", "infoUrl": f"https://private-tracker.example/torrent/{slug}"}
-        return meta.parse_nfo(self.connector().page(r, self.web(slug, fixture_name)).text)
+    def page(self, fixture_name, slug="x-1"):
+        r = {"indexer": "C411", "infoUrl": f"https://c411.org/torrents/{slug}"}
+        return self.connector().page(r, self.web(slug, fixture_name))
 
-    def test_mockingjay_second_presentation(self):
-        streams = self.read("priv-4389.json", PRIVATE_SLUG)
-        self.assertEqual((streams.audio, streams.subs), (["french", "english"], ["french"]))
+    def test_a_season_pack(self):
+        page = self.page("c411-3678.json", C411_ID)
+        self.assertEqual(page.scene_name, "Severance.S02.MULTI.VFF.1080p.WEB.EAC3.5.1.H264-FW")
+        self.assertEqual(len(page.files), 21)
+        self.assertEqual(page.files[0], {"path": "Severance.S02E10.FiNAL.MULTi.1080p.WEB.H264-FW/"
+                                                 "Severance.S02E10.FiNAL.MULTi.1080p.WEB.H264-FW.mkv", "size": 6976323680})
+        streams = meta.parse_nfo(page.text)
+        self.assertEqual((set(streams.audio), set(streams.subs)), ({"french", "english"}, {"french", "english"}))
+
+    def test_the_nfo_without_its_frame(self):
+        text = trackers._nfo_text(json.loads(fixture("c411-3678.json"))["metadata"]["nfoContent"])
+        self.assertNotIn("\ufffd", text)
+        self.assertIn("\nAUDiO #1\n", text)
+        streams = meta.parse_nfo(text)
+        self.assertEqual((set(streams.audio), set(streams.subs)), ({"french", "english"}, {"french", "english"}))
 
     def test_the_presentations_uploaders_use(self):
-        cases = {"priv-24522.json": (["french", "english"], ["french", "english"]),         # FW: headings, one track a line
-                 "priv-918463.json": (["french", "english"], ["english", "arabic", "dutch", "french", "italian",
-                                                                "portuguese", "spanish"]),  # HTML, "Lang | Text/SRT"
-                 "priv-895968.json": (["english", "french"], ["english", "french"]),         # "AUDIO 1....: Anglais"
-                 "priv-893429.json": (["french", "english"], ["french"]),                    # "French Full + Forced"
-                 "priv-57919.json": (["french", "english"], ["french", "english"])}          # "(forced), (full)"
+        cases = {"c411-3678.json": (["french", "english"], ["french", "english"]),    # tables, numbered rows, pictograms
+                 "c411-6108.json": (["french", "english"], ["french", "english"]),    # headings, one track a line
+                 "c411-31665.json": (["english"], ["english", "french"])}             # tables under pictures, "VFF"
         for name, (audio, subs) in cases.items():
             with self.subTest(name):
-                streams = self.read(name)
+                streams = meta.parse_nfo(trackers._presentation_text(json.loads(fixture(name))["description"]))
                 self.assertEqual((streams.audio, streams.subs), (audio, subs))
+
+    def test_a_forced_subtitle_alone_does_not_count(self):
+        table = ("<h3>💬 Sous-titre(s)</h3><table><tr><th>#</th><th>Langue</th><th>Format</th><th>Type</th></tr>"
+                 "<tr><td>1</td><td><img src=x> Français</td><td>SRT</td><td>Forced</td></tr>"
+                 "<tr><td>2</td><td><img src=x> Anglais</td><td>SRT</td><td>FULL</td></tr></table>")
+        self.assertEqual(trackers._presentation_text(table), "Sous-titre(s)\nSous-titres\nFrançais | SRT | Forced\n"
+                                                             "Anglais | SRT | FULL")
+        web = FakeWeb({"https://c411.org/api/torrents/x-1?apikey=k3y":
+                       json.dumps({"name": "A release", "description": table, "files": None}).encode()})
+        page = self.connector().page({"infoUrl": "https://c411.org/torrents/x-1"}, web)
+        self.assertEqual((page.scene_name, page.files), (None, None))
+        self.assertEqual(meta.parse_nfo(page.text).subs, ["english"])
 
     def test_no_key_no_request(self):
         web = FakeWeb({})
-        page = self.connector(key="").page({"indexer": "PrivateTracker", "infoUrl": "https://private-tracker.example/torrent/x-1"}, web)
+        page = self.connector(key="").page({"indexer": "C411", "infoUrl": "https://c411.org/torrents/x-1"}, web)
         self.assertIsNone(page)
         self.assertEqual(web.calls, [])
 
     def test_one_request_a_second(self):
         sleeps = []
         c = self.connector(sleeps=sleeps)
-        web = FakeWeb({f"https://private-tracker.example/api/torrents/x-{n}?apikey=k3y": fixture("priv-24522.json") for n in (1, 2)})
+        web = FakeWeb({f"https://c411.org/api/torrents/x-{n}?apikey=k3y": fixture("c411-6108.json") for n in (1, 2)})
         for n in (1, 2):
-            c.page({"indexer": "PrivateTracker", "infoUrl": f"https://private-tracker.example/torrent/x-{n}"}, web)
+            c.page({"indexer": "C411", "infoUrl": f"https://c411.org/torrents/x-{n}"}, web)
         self.assertEqual(len(sleeps), 1)
         self.assertGreater(sleeps[0], 0.9)
 
     def test_only_with_a_key_among_the_connectors(self):
-        self.assertFalse(any(isinstance(c, trackers.KeyedApi) for c in trackers.connectors(PAGE_TRACKERS)))
+        self.assertFalse(any(isinstance(c, trackers.C411) for c in trackers.connectors(PAGE_TRACKERS)))
         asked = []
-        got = trackers.connector_for({"indexer": "PrivateTracker"},
+        got = trackers.connector_for({"indexer": "C411"},
                                      trackers.connectors(PAGE_TRACKERS, lambda indexer: asked.append(indexer) or "k"))
-        self.assertIsInstance(got, trackers.KeyedApi)
-        self.assertEqual((got.key(), asked), ("k", ["PrivateTracker"]))
+        self.assertIsInstance(got, trackers.C411)
+        self.assertEqual((got.key(), asked), ("k", ["C411"]))
 
     def test_a_failure_never_shows_the_key(self):
         try:

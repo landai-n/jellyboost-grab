@@ -89,13 +89,13 @@ def build(conf: config.Conf) -> Parts:
     downloads = Downloads(conf, store, deluge)
     downloads.enabled = bool(password)
     importer = Importer(conf, store, library, jellyboost)
-    # a keyed tracker API reads with the dashboard's key, else with the one its Prowlarr indexer holds
+    # C411's API reads with the dashboard's key, else with the one its Prowlarr indexer holds
     page_key = lambda indexer: conf.private_tracker_api_key or prowlarr.indexer_field(indexer, "apikey") or ""  # noqa: E731
     connectors = trackers.connectors(conf.page_trackers, page_key)
     for c in connectors:  # a result an aggregator found on one of these sites is read too
         c.site_hosts = lambda indexer=c.name: prowlarr.indexer_hosts(indexer)
     store.secrets.update(prowlarr=lambda: prowlarr.key)
-    store.secrets.update({f"page:{c.name}": c.key for c in connectors if isinstance(c, trackers.KeyedApi)})
+    store.secrets.update({f"page:{c.name}": c.key for c in connectors if isinstance(c, trackers.C411)})
     searcher = Searcher(conf, store, prowlarr, nfo, downloads, connectors=connectors)
     jobs = AlignJobs(os.path.join(conf.combine_dir, "jobs"))
     dubber = Dubber(conf, store, jobs, importer, library, searcher)
