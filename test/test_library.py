@@ -75,6 +75,16 @@ class TmdbTests(unittest.TestCase):
         self.assertEqual(m["names"], ["Les Visiteurs", "The Visitors"])
         self.assertIn("api_key=K", self.urls[0])
 
+    def test_movie_title_in_each_language(self):
+        d = {**MOVIE, "translations": {"translations": [
+            {"iso_639_1": "fr", "iso_3166_1": "CA", "data": {"title": "Les Visiteurs du Québec"}},
+            {"iso_639_1": "fr", "iso_3166_1": "FR", "data": {"title": "Les Visiteurs"}},
+            {"iso_639_1": "de", "iso_3166_1": "DE", "data": {"title": "Die Besucher"}},
+            {"iso_639_1": "en", "iso_3166_1": "US", "data": {"title": ""}}]}}  # no title of its own
+        m = self.make(lambda u: d).movie(11)
+        self.assertEqual(m["local_names"], {"french": ["Les Visiteurs", "Les Visiteurs du Québec"],
+                                            "german": ["Die Besucher"]})
+
     def test_movie_theatrical_fallback(self):
         d = {**MOVIE, "release_dates": {"results": [{"release_dates": [{"type": 3, "release_date": "1993-12-29T00:00:00Z"}]}]}}
         self.assertEqual(self.make(lambda u: d).movie(11)["release_date"], "1993-12-29")

@@ -95,7 +95,8 @@ CREATE TABLE IF NOT EXISTS torrents (key TEXT PRIMARY KEY, files TEXT, nfo TEXT,
 CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT);
 """
 JSON_COLS = {"names", "streams", "covers", "decision", "episode_ids", "release", "expected", "measured", "data",
-             "files", "nfo", "probe", "dubs", "page"}
+             "files", "nfo", "probe", "dubs", "page",
+             "local_names"}
 COUNTERS = ("grabbed", "imported", "failed", "blocklisted", "stalled", "honest", "overpromised")
 MOVIE = -1  # season and episode of a movie in the schedule
 
@@ -136,6 +137,9 @@ class Store:
                 # whether a dub exists, per dub language: {language: {"mark": "none" | "exists" | null (an
                 # administrator's), "seen": "yes" | "none" | null (the searches')}} (tiers.dub_state)
                 self.c.execute("ALTER TABLE titles ADD COLUMN dubs TEXT")
+            if "local_names" not in cols:
+                # the title in each language TMDB translates it to: {language: [titles]} (tmdb._local_names)
+                self.c.execute("ALTER TABLE titles ADD COLUMN local_names TEXT")
             if "french_dub" in cols:  # 1.5.5 kept the French one in two columns
                 for r in self.c.execute("SELECT id, french_dub, french_dub_seen FROM titles WHERE dubs IS NULL"
                                         " AND (french_dub IS NOT NULL OR french_dub_seen IS NOT NULL)").fetchall():

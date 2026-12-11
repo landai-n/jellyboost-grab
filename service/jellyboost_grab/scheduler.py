@@ -508,7 +508,8 @@ class Scheduler:
         now = self._now()
         row = {"kind": kind, "tmdb_id": tmdb_id, "imdb_id": data.get("imdb_id"), "name": data["name"],
                "original_name": data.get("original_name"), "original_language": data.get("original_language"),
-               "year": data.get("year"), "names": data.get("names") or [data["name"]], "status": data.get("status"),
+               "year": data.get("year"), "names": data.get("names") or [data["name"]],
+               "local_names": data.get("local_names") or {}, "status": data.get("status"),
                "release_date": data.get("release_date") if kind == "movie" else None, "runtime": data.get("runtime"), "wanted": 1,
                "refreshed_at": self._iso(now)}
         old = self.store.title_by_tmdb(kind, tmdb_id)

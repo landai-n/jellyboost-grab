@@ -73,16 +73,22 @@ class Searcher:
 
     # ---- the target
     def target(self, title: dict, season: int | None = None, episode: int | None = None) -> Target:
+        # the title in each language of the ladder, dub languages first: a release is named in the language of its
+        # audio ("Le Parrain 1972 MULTi" on a French tracker, which "The Godfather" doesn't find)
+        by_lang = title.get("local_names") or {}
+        local = [title.get("name"), title.get("original_name"),
+                 *(n for lang in tiers.HOUSEHOLD for n in by_lang.get(lang) or [])]
         names, seen = [], set()
-        for n in [title.get("name"), title.get("original_name"), *(title.get("names") or [])]:
+        for n in [*local, *(title.get("names") or [])]:
             if n and norm(n) not in seen:
                 seen.add(norm(n))
                 names.append(n)
+        local = [n for n in names if n in local]
         if title["kind"] == "movie":
-            return Target("movie", names, title.get("original_language"), year=title.get("year"))
+            return Target("movie", names, title.get("original_language"), year=title.get("year"), local_names=local)
         count = self.store.one("SELECT COUNT(*) n FROM episodes WHERE title_id=? AND season=?", (title["id"], season))["n"]
         return Target("episode", names, title.get("original_language"), season=season, episode=episode,
-                      season_episodes=count or None)
+                      season_episodes=count or None, local_names=local)
 
     def _missing_ids(self, title_id: int, season: int, also: int | None) -> list[int]:
         """Aired, wanted episodes of the season with no current file (plus `also`)."""

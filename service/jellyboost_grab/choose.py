@@ -32,9 +32,11 @@ class Target:
     season: int | None = None     # episodes
     episode: int | None = None
     season_episodes: int | None = None  # how many episodes the season has (sizes of packs)
+    # the title, original title and the title in each ladder language: always searched (prowlarr.search_target)
+    local_names: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict:
-        return dict(self.__dict__)
+        return {k: v for k, v in self.__dict__.items() if k != "local_names"}  # they are in names too
 
 
 @dataclass

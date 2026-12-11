@@ -129,8 +129,12 @@ class Prowlarr:
         names.pop("", None)
         # each name without accents, and also as written when it has some: PublicTracker matches only the exact
         # letters (its "90 Day Fiancé 2014 S06" pack is missing from the 100 results "90 Day Fiance" gets)
+        # the title in each ladder language is always searched (target.local_names); other names fill up to MAX_QUERIES
+        local = {norm(n) for n in target.local_names}
         picked: list[str] = []
-        for name in list(names.values())[:MAX_QUERIES]:
+        for i, (key, name) in enumerate(names.items()):
+            if i >= MAX_QUERIES and key not in local:
+                continue
             for q in (query_text(name), name):
                 if q not in picked:
                     picked.append(q)

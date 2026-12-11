@@ -162,7 +162,7 @@ class Library:
             row["folder"] = folder
         if data:
             row.update({k: data[k] for k in ("imdb_id", "name", "original_name", "original_language", "year", "names",
-                                            "status", "release_date", "runtime") if k in data})
+                                            "local_names", "status", "release_date", "runtime") if k in data})
             row["imdb_id"] = data["imdb_id"] or it["imdb_id"]
             row["refreshed_at"] = now()
         if old is None:

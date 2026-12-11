@@ -417,3 +417,60 @@ class Aired(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LocalNames(unittest.TestCase):
+    """A title is searched in each language of the ladder: French trackers name releases by the French title."""
+
+    def setUp(self):
+        self.ladder = (tiers.DUBS, tiers.SUBS)
+        tiers.set_ladder(["french"], ["english", "french", "indonesian"])
+
+    def tearDown(self):
+        tiers.set_ladder(*self.ladder)
+
+    def godfather(self, **kw):
+        names = ["The Godfather", "De Peetvader", "教父", "Baba", "Il Padrino", "El Padrino", "Le Parrain"]
+        return {"id": 1, "kind": "movie", "name": "The Godfather", "original_name": "The Godfather",
+                "original_language": "english", "year": 1972, "names": names,
+                "local_names": {"french": ["Le Parrain"], "indonesian": ["The Godfather"], "italian": ["Il Padrino"]},
+                **kw}
+
+    def queries(self, title):
+        from jellyboost_grab.prowlarr import Prowlarr
+        target = Searcher(config.Conf(), Store(":memory:"), None, None, None).target(title)
+        p = Prowlarr("http://prowlarr", "/nowhere")
+        sent = []
+        p.search = lambda q, cats: sent.append(q) or []
+        p.search_target(target)
+        return target, sent
+
+    def test_the_french_title_is_searched_however_many_names(self):
+        target, sent = self.queries(self.godfather())
+        self.assertEqual(sent, ["The Godfather", "Le Parrain", "De Peetvader"])  # then other names up to three
+        self.assertEqual(target.local_names, ["The Godfather", "Le Parrain"])
+        self.assertIn("Le Parrain", target.names)  # its releases match the title
+
+    def test_a_language_off_the_ladder_is_not_searched_first(self):
+        _, sent = self.queries(self.godfather(local_names={"italian": ["Il Padrino"]}))
+        self.assertEqual(sent, ["The Godfather", "De Peetvader", "Baba"])  # "教父" has no Latin letters: never sent
+
+    def test_every_ladder_language_goes_past_the_cap(self):
+        tiers.set_ladder(["french", "german"], ["english", "french"])
+        _, sent = self.queries(self.godfather(original_name="Der Pate Original",
+                                              local_names={"french": ["Le Parrain"], "german": ["Der Pate"]}))
+        self.assertEqual(sent, ["The Godfather", "Der Pate Original", "Le Parrain", "Der Pate"])
+
+    def test_a_title_not_refreshed_yet_is_searched_as_before(self):
+        _, sent = self.queries(self.godfather(local_names=None))
+        self.assertEqual(sent, ["The Godfather", "De Peetvader", "Baba"])
+
+    def test_the_decision_keeps_its_shape(self):
+        target, _ = self.queries(self.godfather())
+        self.assertNotIn("local_names", target.to_dict())
+
+    def test_the_store_keeps_them(self):
+        store = Store(":memory:")
+        tid = store.upsert_title({"kind": "movie", "tmdb_id": 238, "name": "The Godfather", "names": ["The Godfather"],
+                                  "local_names": {"french": ["Le Parrain"]}, "source": "request"})
+        self.assertEqual(store.get("titles", tid)["local_names"], {"french": ["Le Parrain"]})

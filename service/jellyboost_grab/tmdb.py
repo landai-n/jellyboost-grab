@@ -90,6 +90,22 @@ class Tmdb:
         return res
 
     @staticmethod
+    def _local_names(d: dict) -> dict[str, list[str]]:
+        """The title in each language TMDB translates it to, {language: [titles]} (tiers.lang_key), the language's
+        home region first (fr-FR before fr-CA). A translation without a title of its own is left out."""
+        rows = (d.get("translations") or {}).get("translations") or []
+        rows = sorted(rows, key=lambda t: (t.get("iso_3166_1") or "") != (t.get("iso_639_1") or "").upper())
+        out: dict[str, list[str]] = {}
+        for t in rows:
+            data = t.get("data") or {}
+            title = (data.get("title") or data.get("name") or "").strip()
+            if title and t.get("iso_639_1"):
+                titles = out.setdefault(tiers.lang_key(t["iso_639_1"]), [])
+                if title.lower() not in (x.lower() for x in titles):
+                    titles.append(title)
+        return out
+
+    @staticmethod
     def _release(d: dict) -> str | None:
         """Digital release (type 4), else theatrical (3, then 2), else the plain release date."""
         by_type: dict[int, list[str]] = {}
@@ -109,7 +125,8 @@ class Tmdb:
         return {"tmdb_id": d["id"], "imdb_id": d.get("imdb_id") or ext.get("imdb_id") or None,
                 "name": d.get(title) or d.get(orig) or "", "original_name": d.get(orig),
                 "original_language": tiers.lang_key(d.get("original_language")) if d.get("original_language") else None,
-                "year": self._year(date), "names": self._names(d, title, orig), "status": d.get("status"),
+                "year": self._year(date), "names": self._names(d, title, orig),
+                "local_names": self._local_names(d), "status": d.get("status"),
                 "release_date": self._release(d) if kind == "movie" else (date or None),
                 "runtime": d.get("runtime") if kind == "movie" else next(iter(d.get("episode_run_time") or []), None)}
 

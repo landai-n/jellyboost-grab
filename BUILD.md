@@ -56,7 +56,7 @@ Nothing may import or call Sonarr, Radarr or arr-releases: this repository is se
 ### A. Library: `tmdb.py`, `jellyboost.py`, `probe.py`, `library.py`
 
 - `tmdb.Tmdb(key)`: `key` is the API key or a function giving the current one. TMDB v3, about 10 requests a second, a 429 waits once.
-  - `movie(tmdb_id)` returns `{tmdb_id, imdb_id, name, original_name, original_language (tiers.lang_key of the ISO code), year, names, status, release_date}`. `names` covers the title, original title, alternative titles and the French title from `translations`. `release_date` is the digital release from `release_dates` (type 4), else the theatrical one.
+  - `movie(tmdb_id)` returns `{tmdb_id, imdb_id, name, original_name, original_language (tiers.lang_key of the ISO code), year, names, local_names, status, release_date}`. `names` covers the title, original title, alternative titles and the French title from `translations`; `local_names` maps each language TMDB translates the title to (`tiers.lang_key`) to its titles, the language's home region first (fr-FR before fr-CA). `release_date` is the digital release from `release_dates` (type 4), else the theatrical one.
   - `tv(tmdb_id)` returns `{… same fields, seasons: [{season, episodes: [{episode, name, air_date}]}]}`, without season 0.
   - `find_tmdb(imdb_id=…, tvdb_id=…)` returns the TMDB id.
   - The key comes from Jellyboost (`GET /Jellyboost/Services/Tmdb`), cached and fetched again daily or when TMDB answers 401 (`jellyboost.TmdbKey`). `JBG_TMDB_KEY` overrides it.
@@ -107,7 +107,7 @@ Nothing may import or call Sonarr, Radarr or arr-releases: this repository is se
 - `search.Searcher(conf, store, prowlarr, nfo_reader, downloads)`:
   - `decide(title_id, season=None, episode=None, reason) -> search dict`:
     1. build the `choose.Target` from the title and episode rows;
-    2. `prowlarr.search_target`, then screen, dropping blocklisted keys;
+    2. `prowlarr.search_target`: the title, the original title and the title in each ladder language (`Target.local_names`, from `titles.local_names` in `tiers.HOUSEHOLD` order) always, other names up to `MAX_QUERIES`; then screen, dropping blocklisted keys;
     3. rank with `store.priors_list()` and reliability;
     4. for the top `max_torrent_reads`, read the .torrent file list (cached);
     5. for the top `max_nfo_reads` with an NFO, read it (`nfo_reader`, when `conf.nfo_reads`);
