@@ -40,7 +40,20 @@ class Page:
 
     @staticmethod
     def from_dict(d: dict) -> "Page":
-        return Page(d.get("sceneName"), d.get("text") or "", d.get("files"))
+        return Page(d.get("sceneName"), d.get("text") or "", real_files(d.get("files")))
+
+
+# What a JSON API's f.php gives for a torrent whose file list it does not have: one entry that is no file.
+NO_FILE_LIST = "filelist not found"
+
+
+def real_files(files: list[dict] | None) -> list[dict] | None:
+    """A file list without the API's "Filelist not found" entry; None when nothing is left, so the list counts as
+    unknown (as a magnet's) and not as a torrent without a video. Pages cached before 1.15.1 still hold that entry."""
+    if not files:
+        return None
+    kept = [f for f in files if str(f.get("path") or "").strip().lower() != NO_FILE_LIST]
+    return kept or None
 
 
 def http_get(url: str, timeout: float = 20) -> bytes:
@@ -152,7 +165,7 @@ class JsonApi(Connector):
             f = json.loads(fetch(f"{self.api}/f.php?id={tid}"))
             files = [{"path": str(_first(x.get("name")) or ""), "size": _int(_first(x.get("size")))}
                      for x in f if isinstance(x, dict)] if isinstance(f, list) else None
-            files = [x for x in files or [] if x["path"]] or None
+            files = real_files([x for x in files or [] if x["path"]])
         except (ClientError, ValueError) as e:
             log.debug("%s files %s: %s", self.name, tid, e)
         descr = t.get("descr") or ""

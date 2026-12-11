@@ -104,6 +104,26 @@ class Connectors(unittest.TestCase):
         self.assertEqual(page.files[1], {"path": "Subs/English.srt", "size": 98178})
         self.assertEqual(meta.sidecar_subs(page.files), ["english", "spanish"])
 
+    def test_json_api_without_a_file_list(self):
+        # f.php answers a torrent it has no list for with one entry named "Filelist not found": no file of the torrent,
+        # so the list is unknown, as a magnet's (100 Days of Deception S01E15 was rejected as "no video file")
+        web = FakeWeb({"https://api.public-tracker.example/t.php?id=85186833": json.dumps({"name": "100 Days of Deception S01E15 1080p NF WEB-DL AAC2 0 H 264 DUAL-BiOMA",
+                                                                            "descr": ""}).encode(),
+                       "https://api.public-tracker.example/f.php?id=85186833": b'[{"name":{"0":"Filelist not found"},"size":{"0":"0"}}]'})
+        page = json_api().page({"indexer": "PublicTracker", "infoUrl": "https://public-tracker.example/description.php?id=85186833"}, web)
+        self.assertIsNone(page.files)
+        c = Candidate({"title": "100 Days of Deception S01E15 1080p NF WEB-DL AAC2 0 H 264 DUAL-BiOMA"},
+                      parse("100 Days of Deception S01E15 1080p NF WEB-DL AAC2 0 H 264 DUAL-BiOMA"))
+        apply_page(c, page)
+        self.assertIsNone(c.rejected)
+
+    def test_a_cached_page_without_a_file_list(self):
+        # pages cached before 1.15.1 hold the placeholder as a file
+        cached = {"sceneName": None, "text": "", "files": [{"path": "Filelist not found", "size": 0}]}
+        self.assertIsNone(trackers.Page.from_dict(cached).files)
+        self.assertEqual(trackers.real_files([{"path": "a.mkv", "size": 1}, {"path": "Filelist not found", "size": 0}]),
+                         [{"path": "a.mkv", "size": 1}])
+
     def test_pub2_file_list(self):
         web = FakeWeb({"https://public-tracker2.example/view/936153": fixture("pub2-936153.html")})
         page = trackers.FileListPage("PublicTracker2").page({"indexer": "PublicTracker2", "infoUrl": "https://public-tracker2.example/view/936153"}, web)
