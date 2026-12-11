@@ -95,6 +95,12 @@ def searcher(store, results, conf=None, **kw):
                     clock=clock, **kw), dl
 
 
+def private_conf():
+    conf = config.Conf()
+    conf.private_indexers = "PrivateTracker"
+    return conf
+
+
 def no_network(url):
     from jellyboost_grab.deluge import ClientError
     raise ClientError(f"tests do not read {url}")
@@ -167,7 +173,8 @@ class CoupleOfLies(unittest.TestCase):
 
     def test_private_upgrade_takes_no_season_pack(self):
         add_file(self.store, self.tid, self.ids[(1, 1)], "A.Couple.of.Lies.S01E01.old", {"audio": ["swedish"], "subs": []})
-        s, _ = searcher(self.store, [result("A Couple of Lies S01 1080p WEB h264-GRACE", "PrivateTracker", 9, 4 * GB, hash_="c" * 40)])
+        s, _ = searcher(self.store, [result("A Couple of Lies S01 1080p WEB h264-GRACE", "PrivateTracker", 9, 4 * GB, hash_="c" * 40)],
+                        conf=private_conf())
         out = s.decide(self.tid, 1, 1, reason="upgrade")
         self.assertNotEqual(out["outcome"], "picked")
         self.assertIn("not season packs", out["decision"]["candidates"][0]["rejected"])
@@ -175,7 +182,8 @@ class CoupleOfLies(unittest.TestCase):
     def test_public_wins_at_equal_quality(self):
         same = "A Couple of Lies S01E01 1080p WEB h264-GRACE"
         s, _ = searcher(self.store, [result(same, "PrivateTracker", 50, 900 * MB, guid="p", hash_="d" * 40),
-                                     result(same, "PublicTracker", 5, 900 * MB, guid="q", hash_="e" * 40)])
+                                     result(same, "PublicTracker", 5, 900 * MB, guid="q", hash_="e" * 40)],
+                        conf=private_conf())
         out = s.decide(self.tid, 1, 1)
         self.assertEqual(out["decision"]["pick"]["indexer"], "PublicTracker")
 

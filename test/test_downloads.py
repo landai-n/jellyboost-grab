@@ -294,6 +294,7 @@ class Poll(Base):
 
 
     def test_a_private_download_seeds_until_deluge_queues_it(self):
+        self.conf.private_indexers = "PrivateTracker"
         did = self.start_movie()
         self.store.update("downloads", did, {"state": "imported", "indexer": "PrivateTracker"})
         self.deluge.live = {"abc123": {"state": "Seeding", "ratio": 0.4, "seeding_time": 3600, "label": "jellyboost-grab",
@@ -312,6 +313,7 @@ class Poll(Base):
         self.assertEqual(self.deluge.removed, [("abc123", True)])
 
     def test_low_disk_removes_the_oldest_seeds_past_their_minimum(self):
+        self.conf.private_indexers = "PrivateTracker"
         rows = []
         for h, age, ratio in (("old", 9000, 2.0), ("new", 5000, 2.0), ("young", 8000, 0.1)):
             rows.append(self.store.insert("downloads", {"title_id": self.movie["id"], "episode_ids": [], "purpose": "missing", "release": {},

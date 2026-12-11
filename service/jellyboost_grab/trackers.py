@@ -1,8 +1,9 @@
 """Tracker connectors: what a public tracker's release page says that the Prowlarr result does not (DESIGN.md, "Release
 pages"). A page can name the release as its group put it out, list the torrent's files (a magnet has none until its
-metadata is fetched), and describe the tracks (a MediaInfo pasted in the description). One connector per tracker,
-picked by the Prowlarr indexer name, else by the host of the result's page. Pages are read with a plain request, as
-any client would: a tracker that answers it with a challenge or an empty page gets no connector.
+metadata is fetched), and describe the tracks (a MediaInfo pasted in the description). A connector reads one kind of
+site (KINDS); which Prowlarr indexer is read with which kind, and at what address its API answers, is set by
+JBG_PAGE_TRACKERS (`connectors`). Pages are read with a plain request, as any client would: a tracker that answers it
+with a challenge or an empty page gets no connector.
 """
 from __future__ import annotations
 
@@ -107,29 +108,36 @@ def _int(v) -> int:
 
 
 class Connector:
+    """The release pages of the results of one Prowlarr indexer. `api`: the address of the tracker's API, for the kinds
+    that read one (`needs_api`)."""
     name = ""
     indexers: tuple[str, ...] = ()      # Prowlarr indexer names, lower-case
-    hosts: tuple[str, ...] = ()         # hosts of the release pages (any subdomain)
     max_reads = 40                      # pages read from the tracker in one search (cached ones do not count)
+    needs_api = False
+    site_hosts: Callable[[], tuple[str, ...]] | None = None  # the hosts of the tracker's site; __main__ gives Prowlarr's
+
+    def __init__(self, indexer: str, api: str = ""):
+        self.name, self.api = indexer, api.rstrip("/")
+        self.indexers = (indexer.strip().lower(),)
 
     def handles(self, result: dict) -> bool:
+        """A result of this indexer, or one whose page is on the tracker's site (an aggregator found it there)."""
         if (result.get("indexer") or "").strip().lower() in self.indexers:
             return True
         host = urllib.parse.urlsplit(result.get("infoUrl") or "").netloc.lower()
-        return any(host == h or host.endswith("." + h) for h in self.hosts)
+        hosts = self.site_hosts() if self.site_hosts and host else ()
+        return any(host == h or host.endswith("." + h) for h in hosts)
 
     def page(self, result: dict, fetch: Fetch) -> Page | None:
         raise NotImplementedError
 
 
 class JsonApi(Connector):
-    """PublicTracker's own API (api.public-tracker.example, which Prowlarr's definition reads too): the description, which uploaders
-    often fill with a MediaInfo summary, and the file list, which its magnets otherwise lack."""
-    name = "PublicTracker"
-    indexers = ("publictracker",)
-    hosts = ("public-tracker.example", "api.public-tracker.example")
+    """An open tracker's JSON API (`t.php` for a torrent, `f.php` for its files, the one Prowlarr's definition reads
+    too): the description, which uploaders often fill with a MediaInfo summary, and the file list, which its magnets
+    otherwise lack. The result's page gives the torrent's id (`?id=`)."""
     max_reads = 80                      # a small JSON API
-    api = "https://api.public-tracker.example"
+    needs_api = True
 
     def page(self, result: dict, fetch: Fetch) -> Page | None:
         m = re.search(r"[?&]id=(\d+)", result.get("infoUrl") or "")
@@ -146,7 +154,7 @@ class JsonApi(Connector):
                      for x in f if isinstance(x, dict)] if isinstance(f, list) else None
             files = [x for x in files or [] if x["path"]] or None
         except (ClientError, ValueError) as e:
-            log.debug("PUB files %s: %s", tid, e)
+            log.debug("%s files %s: %s", self.name, tid, e)
         descr = t.get("descr") or ""
         first = descr.strip().split("\n", 1)[0].strip()
         name = first if first.startswith(t["name"]) else t["name"]  # the site cuts names; the description may not
@@ -154,10 +162,8 @@ class JsonApi(Connector):
 
 
 class FileListPage(Connector):
-    """PublicTracker2's release page: the description (Markdown, often with the subtitle languages) and the file list."""
-    name = "PublicTracker2"
-    indexers = ("publictracker2",)
-    hosts = ("public-tracker2.example",)
+    """A release page (`/view/<id>`) with the description (Markdown, often with the subtitle languages) and the file
+    list."""
 
     def page(self, result: dict, fetch: Fetch) -> Page | None:
         url = result.get("infoUrl") or ""
@@ -183,11 +189,8 @@ class FileListPage(Connector):
 
 
 class DescriptionPage(Connector):
-    """PublicTracker3: the description starts with the release name as its group put it out (the result's
-    title is the site's own, without the group), then a synopsis."""
-    name = "PublicTracker3"
-    indexers = ("publictracker3",)
-    hosts = ("public-tracker3.example",)
+    """A release page (`/detail/<id>`) whose description starts with the release name as its group put it out (the
+    result's title is the site's own, without the group), then a synopsis."""
 
     def page(self, result: dict, fetch: Fetch) -> Page | None:
         url = result.get("infoUrl") or ""
@@ -204,24 +207,23 @@ class DescriptionPage(Connector):
 
 
 class KeyedApi(Connector):
-    """PrivateTracker (semi-private): its API, with the account's API key (the one Prowlarr searches with), gives a release's
-    presentation, where uploaders list the audio and subtitle tracks ("Langues", "Sous-titres", "AUDIO 1...: Anglais"),
-    and its NFO and files when it has them. Without a key there is nothing to read: the website needs a login. Its
-    Prowlarr definition asks for at most one request a second."""
-    name = "PrivateTracker"
-    indexers = ("privatetracker",)
-    hosts = ("private-tracker.example",)
+    """A private tracker's API (`<api>/<slug>`, the slug from the result's page), with the account's API key (the one
+    Prowlarr searches with): a release's presentation, where uploaders list the audio and subtitle tracks ("Langues",
+    "Sous-titres", "AUDIO 1...: Anglais"), and its NFO and files when it has them. Without a key there is nothing to
+    read: the website needs a login. At most one request a second."""
     max_reads = 30                      # one request a second
-    api = "https://private-tracker.example/api/torrents/"
+    needs_api = True
 
-    def __init__(self, key: Callable[[], str], gap: float = 1.0, sleep=time.sleep, clock=time.monotonic):
-        self._key, self.gap, self._sleep, self._clock = key, gap, sleep, clock
+    def __init__(self, indexer: str, api: str, key: Callable[[], str], gap: float = 1.0, sleep=time.sleep,
+                 clock=time.monotonic):
+        super().__init__(indexer, api)
+        self.key, self.gap, self._sleep, self._clock = key, gap, sleep, clock
         self._lock = threading.Lock()
         self._last: float | None = None
 
     def page(self, result: dict, fetch: Fetch) -> Page | None:
         m = re.search(r"/torrents?/([\w-]+)", result.get("infoUrl") or "")
-        key = self._key()
+        key = self.key()
         if not m or not key:
             return None
         with self._lock:
@@ -230,7 +232,7 @@ class KeyedApi(Connector):
                 if wait > 0:
                     self._sleep(wait)
             try:
-                d = json.loads(fetch(self.api + m.group(1) + "?" + urllib.parse.urlencode({"apikey": key})))
+                d = json.loads(fetch(f"{self.api}/{m.group(1)}?" + urllib.parse.urlencode({"apikey": key})))
             finally:
                 self._last = self._clock()
         if not isinstance(d, dict):
@@ -243,14 +245,32 @@ class KeyedApi(Connector):
         return Page(None, "\n".join(p for p in parts if p.strip()), files or None)
 
 
-# PublicTracker4 answers a plain request for its release pages with an empty page: no connector
-CONNECTORS: tuple[Connector, ...] = (JsonApi(), FileListPage(), DescriptionPage())
+KINDS: dict[str, type[Connector]] = {"json-api": JsonApi, "file-list": FileListPage, "description": DescriptionPage,
+                                    "keyed-api": KeyedApi}
 
 
-def connectors(private_key: Callable[[], str] | None = None) -> tuple[Connector, ...]:
-    """The public trackers' connectors, and PrivateTracker's when its API key is given."""
-    return CONNECTORS + ((KeyedApi(private_key),) if private_key is not None else ())
+def connectors(spec: str, key: Callable[[str], str] | None = None) -> tuple[Connector, ...]:
+    """The connectors `spec` (JBG_PAGE_TRACKERS) sets up: comma-separated `<Prowlarr indexer>=<kind>`, followed by the
+    API's address for the kinds that read one (`My Tracker=keyed-api https://tracker.example/api/torrents`). A keyed
+    API needs `key`, which gives the API key of an indexer; without it that tracker has no connector. An entry that
+    cannot be read is logged and left out."""
+    out: list[Connector] = []
+    for entry in (spec or "").split(","):
+        if not entry.strip():
+            continue
+        indexer, _, rest = entry.partition("=")
+        kind, _, api = rest.strip().partition(" ")
+        indexer, api, cls = indexer.strip(), api.strip(), KINDS.get(kind.strip())
+        if not indexer or cls is None or (cls.needs_api and not api):
+            log.warning("JBG_PAGE_TRACKERS: %r is not <indexer>=<kind>[ <API address>], kind one of %s",
+                        entry.strip(), ", ".join(KINDS))
+        elif cls is KeyedApi:
+            if key is not None:
+                out.append(KeyedApi(indexer, api, lambda indexer=indexer: key(indexer)))
+        else:
+            out.append(cls(indexer, api))
+    return tuple(out)
 
 
-def connector_for(result: dict, connectors: tuple[Connector, ...] = CONNECTORS) -> Connector | None:
+def connector_for(result: dict, connectors: tuple[Connector, ...]) -> Connector | None:
     return next((c for c in connectors if c.handles(result)), None)

@@ -15,6 +15,9 @@ import test_search  # noqa: E402
 from test_search import GB, make_store, result, searcher  # noqa: E402
 
 FIXTURES = os.path.join(HERE, "fixtures", "trackers")
+PAGE_TRACKERS = ("PublicTracker=json-api https://api.public-tracker.example, PublicTracker2=file-list, "
+                 "PublicTracker3=description, PrivateTracker=keyed-api https://private-tracker.example/api/torrents")
+PUBLIC = trackers.connectors(PAGE_TRACKERS)
 
 
 def fixture(name: str) -> bytes:
@@ -42,18 +45,42 @@ PUB_WEB = FakeWeb({"https://api.public-tracker.example/t.php?id=75062588": fixtu
                    "https://api.public-tracker.example/f.php?id=73556489": fixture("pub1-f-73556489.json")})
 
 
+def json_api():
+    return trackers.JsonApi("PublicTracker", "https://api.public-tracker.example")
+
+
 class Connectors(unittest.TestCase):
-    def test_picked_by_indexer_or_page_host(self):
-        self.assertIsInstance(trackers.connector_for(PUB), trackers.JsonApi)
-        self.assertIsInstance(trackers.connector_for({"indexer": "x", "infoUrl": "https://public-tracker2.example/view/1"}), trackers.FileListPage)
-        self.assertIsInstance(trackers.connector_for({"indexer": "PublicTracker3"}), trackers.DescriptionPage)
-        self.assertIsInstance(trackers.connector_for({"indexer": "y", "infoUrl": "https://www.public-tracker3.example/detail/2"}),
-                              trackers.DescriptionPage)
-        self.assertIsNone(trackers.connector_for({"indexer": "PublicTracker4", "infoUrl": "https://www.public-tracker4.example/torrent/1/x"}))
-        self.assertIsNone(trackers.connector_for({"indexer": "PrivateTracker", "infoUrl": "https://private-tracker.example/torrent/x"}))
+    def test_picked_by_indexer_name(self):
+        self.assertIsInstance(trackers.connector_for(PUB, PUBLIC), trackers.JsonApi)
+        self.assertIsInstance(trackers.connector_for({"indexer": "publictracker2"}, PUBLIC), trackers.FileListPage)
+        self.assertIsInstance(trackers.connector_for({"indexer": "PublicTracker3"}, PUBLIC), trackers.DescriptionPage)
+        self.assertIsNone(trackers.connector_for({"indexer": "x", "infoUrl": "https://public-tracker2.example/view/1"}, PUBLIC))
+        self.assertIsNone(trackers.connector_for({"indexer": "PrivateTracker"}, PUBLIC))  # no key reader given
+
+    def test_set_up_from_the_setting(self):
+        got = trackers.connectors(PAGE_TRACKERS, lambda indexer: "k")
+        self.assertEqual([(type(c), c.name, c.api) for c in got],
+                         [(trackers.JsonApi, "PublicTracker", "https://api.public-tracker.example"),
+                          (trackers.FileListPage, "PublicTracker2", ""), (trackers.DescriptionPage, "PublicTracker3", ""),
+                          (trackers.KeyedApi, "PrivateTracker", "https://private-tracker.example/api/torrents")])
+
+    def test_an_entry_that_cannot_be_read_is_left_out(self):
+        with self.assertLogs("jellyboost-grab.trackers", "WARNING"):
+            got = trackers.connectors("A=json-api, B=nope, =file-list, C, D=description")
+        self.assertEqual([c.name for c in got], ["D"])
+
+    def test_none_by_default(self):
+        self.assertEqual(trackers.connectors(""), ())
+
+    def test_a_result_found_on_the_tracker_s_site(self):
+        c = trackers.FileListPage("PublicTracker2")
+        c.site_hosts = lambda: ("public-tracker2.example",)
+        self.assertIs(trackers.connector_for({"indexer": "Aggregator", "infoUrl": "https://www.public-tracker2.example/view/1"}, (c,)), c)
+        self.assertIsNone(trackers.connector_for({"indexer": "Aggregator", "infoUrl": "https://other.example/view/1"}, (c,)))
+        self.assertIsNone(trackers.connector_for({"indexer": "Aggregator"}, (c,)))
 
     def test_pirate_bay_mediainfo_and_files(self):
-        page = trackers.JsonApi().page(PUB, PUB_WEB)
+        page = json_api().page(PUB, PUB_WEB)
         # the site cuts the name ("…-FLUX[T"); the description has it whole
         self.assertEqual(page.scene_name, "Dune.Part.Two.2024.2160p.WEB-DL.DDP5.1.Atmos.DV.HDR.H.265-FLUX[TQx]")
         self.assertEqual([f["path"] for f in page.files][0], "Dune.Part.Two.2024.2160p.WEB-DL.DDP5.1.Atmos.DV.HDR.H.265-FLUX.mkv")
@@ -62,36 +89,36 @@ class Connectors(unittest.TestCase):
         self.assertEqual(streams.subs[:3], ["english", "german", "spanish"])
 
     def test_pirate_bay_without_a_description(self):
-        page = trackers.JsonApi().page({"indexer": "PublicTracker", "infoUrl": "https://public-tracker.example/description.php?id=73556489"},
+        page = json_api().page({"indexer": "PublicTracker", "infoUrl": "https://public-tracker.example/description.php?id=73556489"},
                                          PUB_WEB)
         self.assertEqual((page.scene_name, page.text), ("Dune.2021.2160p.BluRay.REMUX.HEVC.DTS-HD.MA.TrueHD.7.1.Atmos-FGT", ""))
         self.assertEqual(len(page.files), 2)
-        self.assertIsNone(trackers.JsonApi().page({"indexer": "PublicTracker", "infoUrl": None}, PUB_WEB))
+        self.assertIsNone(json_api().page({"indexer": "PublicTracker", "infoUrl": None}, PUB_WEB))
 
     def test_pirate_bay_file_lists_in_either_shape(self):
         # the API gives a file's name and size as ["x"] or as {"0": "x"}, the size as text
         web = FakeWeb({"https://api.public-tracker.example/t.php?id=13835737": json.dumps({"name": "The.Hunger.Games.Mockingjay.Part.2.2015.1080p.BluRay.x264-JYK",
                                                                             "descr": ""}).encode(),
                        "https://api.public-tracker.example/f.php?id=13835737": fixture("pub1-f-13835737.json")})
-        page = trackers.JsonApi().page({"indexer": "PublicTracker", "infoUrl": "https://public-tracker.example/description.php?id=13835737"}, web)
+        page = json_api().page({"indexer": "PublicTracker", "infoUrl": "https://public-tracker.example/description.php?id=13835737"}, web)
         self.assertEqual(page.files[1], {"path": "Subs/English.srt", "size": 98178})
         self.assertEqual(meta.sidecar_subs(page.files), ["english", "spanish"])
 
     def test_pub2_file_list(self):
         web = FakeWeb({"https://public-tracker2.example/view/936153": fixture("pub2-936153.html")})
-        page = trackers.FileListPage().page({"indexer": "PublicTracker2", "infoUrl": "https://public-tracker2.example/view/936153"}, web)
+        page = trackers.FileListPage("PublicTracker2").page({"indexer": "PublicTracker2", "infoUrl": "https://public-tracker2.example/view/936153"}, web)
         self.assertEqual(page.text, "")  # "No description"
         self.assertEqual(page.files, [{"path": "Woman in the Dunes 1964 BluRay 720p x264 AAC-Shiniori.mp4", "size": int(2.5 * GB)}])
 
     def test_pub2_description_lists_subtitles(self):
         html = (b'<h3 class="panel-title">\nX 2014 1080p\n</h3><div markdown-text class="panel-body" id="torrent-description">'
                 b'**Subtitles:** English, Indonesian, Malay</div>')
-        page = trackers.FileListPage().page({"infoUrl": "https://public-tracker2.example/view/5"}, FakeWeb({"https://public-tracker2.example/view/5": html}))
+        page = trackers.FileListPage("PublicTracker2").page({"infoUrl": "https://public-tracker2.example/view/5"}, FakeWeb({"https://public-tracker2.example/view/5": html}))
         self.assertEqual(meta.parse_nfo(page.text).subs, ["english", "indonesian"])
 
     def test_pub3_gives_the_group_s_name(self):
         web = FakeWeb({"https://www.public-tracker3.example/detail/68202": fixture("pub3-68202.html")})
-        page = trackers.DescriptionPage().page({"indexer": "PublicTracker3", "infoUrl": "https://www.public-tracker3.example/detail/68202"}, web)
+        page = trackers.DescriptionPage("PublicTracker3").page({"indexer": "PublicTracker3", "infoUrl": "https://www.public-tracker3.example/detail/68202"}, web)
         self.assertEqual(page.scene_name, "Dune.Prophecy.S01E06.FiNAL.MULTi.1080p.WEB.x264-FW")
         self.assertTrue(page.text.startswith("Dans un futur"))
         self.assertIsNone(page.files)
@@ -108,7 +135,8 @@ class KeyedApiConnector(unittest.TestCase):
     """PrivateTracker's API, with the account's key: the uploader's presentation lists the tracks."""
 
     def connector(self, key="k3y", sleeps=None):
-        return trackers.KeyedApi(lambda: key, sleep=(sleeps.append if sleeps is not None else lambda s: None))
+        return trackers.KeyedApi("PrivateTracker", "https://private-tracker.example/api/torrents/", lambda: key,
+                                 sleep=(sleeps.append if sleeps is not None else lambda s: None))
 
     def web(self, slug, name):
         return FakeWeb({f"https://private-tracker.example/api/torrents/{slug}?apikey=k3y": fixture(name)})
@@ -149,8 +177,12 @@ class KeyedApiConnector(unittest.TestCase):
         self.assertGreater(sleeps[0], 0.9)
 
     def test_only_with_a_key_among_the_connectors(self):
-        self.assertFalse(any(isinstance(c, trackers.KeyedApi) for c in trackers.connectors()))
-        self.assertIsInstance(trackers.connector_for({"indexer": "PrivateTracker"}, trackers.connectors(lambda: "k")), trackers.KeyedApi)
+        self.assertFalse(any(isinstance(c, trackers.KeyedApi) for c in trackers.connectors(PAGE_TRACKERS)))
+        asked = []
+        got = trackers.connector_for({"indexer": "PrivateTracker"},
+                                     trackers.connectors(PAGE_TRACKERS, lambda indexer: asked.append(indexer) or "k"))
+        self.assertIsInstance(got, trackers.KeyedApi)
+        self.assertEqual((got.key(), asked), ("k", ["PrivateTracker"]))
 
     def test_a_failure_never_shows_the_key(self):
         try:
@@ -187,6 +219,14 @@ class ProwlarrKey(unittest.TestCase):
         clock[0] = 601
         p.indexer_field("privatetracker", "apikey")
         self.assertEqual(p.calls, 2)
+
+    def test_the_indexer_s_hosts(self):
+        clock = [0.0]
+        p = self.prowlarr([{"name": "PublicTracker2", "definitionName": "publictracker2",
+                            "indexerUrls": ["https://public-tracker2.example/", "https://www.mirror.example/"]}], clock)
+        self.assertEqual(p.indexer_hosts("PublicTracker2"), ("public-tracker2.example", "mirror.example"))
+        self.assertEqual(p.indexer_hosts("Other"), ())
+        self.assertEqual(p.calls, 1)
 
     def test_a_hidden_or_missing_key_is_none(self):
         for indexers in ([{"definitionName": "privatetracker", "fields": [{"name": "apikey", "value": "********"}]}],
@@ -284,14 +324,14 @@ class Search(unittest.TestCase):
         return out["decision"]["candidates"][0]
 
     def test_the_page_decides_the_estimate(self):
-        s, _ = searcher(self.store, self.results, fetch_page=self.web)
+        s, _ = searcher(self.store, self.results, fetch_page=self.web, connectors=PUBLIC)
         c = self.candidate(s.decide(self.tid, 1, 1, reason="missing"))
         self.assertEqual(c["estimate"]["source"], "nfo")
         self.assertEqual(c["nfo"]["subs"], ["english", "french", "indonesian"])
         self.assertIn("release page: audio english; subtitles english, french, indonesian", c["notes"])
 
     def test_a_page_is_read_once(self):
-        s, _ = searcher(self.store, self.results, fetch_page=self.web)
+        s, _ = searcher(self.store, self.results, fetch_page=self.web, connectors=PUBLIC)
         s.decide(self.tid, 1, 1, reason="missing")
         s.decide(self.tid, 1, 1, reason="missing", reuse=False)
         self.assertEqual(len([u for u in self.web.calls if "t.php" in u]), 1)
@@ -300,13 +340,13 @@ class Search(unittest.TestCase):
         class Broken(trackers.JsonApi):
             def page(self, result, fetch):
                 raise KeyError(0)
-        s, _ = searcher(self.store, self.results, fetch_page=self.web, connectors=(Broken(),))
+        s, _ = searcher(self.store, self.results, fetch_page=self.web, connectors=(Broken("PublicTracker", "https://x"),))
         out = s.decide(self.tid, 1, 1, reason="missing")
         self.assertNotEqual(out["outcome"], "error")
         self.assertIsNone(self.candidate(out)["nfo"])
 
     def test_a_tracker_that_fails_changes_nothing(self):
-        s, _ = searcher(self.store, self.results, fetch_page=FakeWeb({}))
+        s, _ = searcher(self.store, self.results, fetch_page=FakeWeb({}), connectors=PUBLIC)
         c = self.candidate(s.decide(self.tid, 1, 1, reason="missing"))
         self.assertIsNone(c["nfo"])
         self.assertEqual(c["estimate"]["source"], "title")
@@ -314,7 +354,7 @@ class Search(unittest.TestCase):
     def test_pages_off(self):
         conf = test_search.config.Conf()
         conf.page_reads = False
-        s, _ = searcher(self.store, self.results, conf=conf, fetch_page=self.web)
+        s, _ = searcher(self.store, self.results, conf=conf, fetch_page=self.web, connectors=PUBLIC)
         s.decide(self.tid, 1, 1, reason="missing")
         self.assertEqual(self.web.calls, [])
 

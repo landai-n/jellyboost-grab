@@ -64,7 +64,7 @@ class Searcher:
         self.conf, self.store, self.prowlarr, self.nfo, self.downloads = conf, store, prowlarr, nfo_reader, downloads
         self._fetch = fetch_torrent or prowlarr_mod.torrent_bytes
         self._fetch_page = fetch_page or trackers.http_get
-        self._connectors = trackers.CONNECTORS if connectors is None else connectors
+        self._connectors = trackers.connectors(conf.page_trackers) if connectors is None else connectors
         self._monotonic = monotonic or time.monotonic
         self._subtitles = subtitles or (lambda: subtitles_mod.providers(self.conf))  # the subtitle sites set up
         self._clock = clock or utcnow

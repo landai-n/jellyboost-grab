@@ -480,7 +480,7 @@ class Donor(Base):
                          {"track": "subs", "language": "french", "fileId": cur, "reachesTier": 3})
 
     def test_a_private_trackers_release_is_never_a_donor(self):
-        self.conf.combine_dubs = True
+        self.conf.combine_dubs, self.conf.private_indexers = True, "PrivateTracker"
         self.add_current(self.movie, None, os.path.join(self.lib, "movies/Movie (2020)/old.mkv"),
                          {"audio": ["swedish"], "subs": ["english", "french"]})
         did = self.download(self.movie, [], [(f"{TITLE}.mkv", "video")])

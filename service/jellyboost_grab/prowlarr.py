@@ -64,9 +64,9 @@ class Prowlarr:
         except (urllib.error.URLError, TimeoutError, OSError, ValueError) as e:
             raise ClientError(f"prowlarr {path.split('?')[0]}: {e}") from e
 
-    def indexer_field(self, indexer: str, field: str, ttl: float = 600) -> str | None:
-        """A setting of a Prowlarr indexer (by definition or name, e.g. PrivateTracker's "apikey"), read from Prowlarr's
-        indexer list at most every `ttl` seconds; None when Prowlarr has none, hides it, or cannot be reached."""
+    def _indexer(self, indexer: str, ttl: float) -> list[dict]:
+        """Prowlarr's indexers named `indexer` (by definition or name), from its indexer list read at most every `ttl`
+        seconds; none when Prowlarr cannot be reached."""
         now = self._clock()
         if self._indexers is None or now - self._indexers[0] > ttl:
             try:
@@ -76,9 +76,23 @@ class Prowlarr:
                 got = None
             self._indexers = (now, got if isinstance(got, list) else [])
         want = indexer.strip().lower()
-        for x in self._indexers[1]:
-            if want not in ((x.get("definitionName") or "").lower(), (x.get("name") or "").lower()):
-                continue
+        return [x for x in self._indexers[1] if isinstance(x, dict)
+                and want in ((x.get("definitionName") or "").lower(), (x.get("name") or "").lower())]
+
+    def indexer_hosts(self, indexer: str, ttl: float = 600) -> tuple[str, ...]:
+        """The hosts of a Prowlarr indexer's site addresses (`indexerUrls`), without "www."."""
+        hosts: list[str] = []
+        for x in self._indexer(indexer, ttl):
+            for url in x.get("indexerUrls") or []:
+                host = urllib.parse.urlsplit(str(url)).netloc.lower().removeprefix("www.")
+                if host and host not in hosts:
+                    hosts.append(host)
+        return tuple(hosts)
+
+    def indexer_field(self, indexer: str, field: str, ttl: float = 600) -> str | None:
+        """A setting of a Prowlarr indexer (by definition or name, e.g. a private tracker's "apikey"), read like
+        `_indexer`; None when Prowlarr has none, hides it, or cannot be reached."""
+        for x in self._indexer(indexer, ttl):
             for f in x.get("fields") or []:
                 name = (f.get("name") or "").lower()
                 value = f.get("value")
