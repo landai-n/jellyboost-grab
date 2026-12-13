@@ -485,7 +485,7 @@ class JellyboostContract(unittest.TestCase):
     def test_ping(self):
         self.assertTrue(self.jb.ping())
         self.check("ping")
-        self.assertEqual(self.jb.version, "10.11.11-jb.1")
+        self.assertEqual(self.jb.version, "12.4-jb.1")
 
     def test_error_401(self):
         fx = load("jellyboost-error-401.json")

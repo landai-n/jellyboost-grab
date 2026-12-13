@@ -34,7 +34,7 @@ Two directions, one shared folder. The example requests and responses in `contra
 | `POST /Jellyboost/Services/Scan` `{"paths": ["/media/series/X/Season 1"]}` | 204. Jellyfin scans those folders (`ILibraryMonitor` / provider refresh of the folder) |
 | `GET /Jellyboost/Services/Languages` | `{"household": ["fr", "en"], "users": [{"metadataLanguage": "fr", "understood": ["fr", "en"]}]}` (no names or ids) |
 | `GET /Jellyboost/Services/Tmdb` | `{"apiKey": "<TMDB plugin key, else Jellyfin's built-in key>"}` |
-| `GET /Jellyboost/Services/Ping` | `{"name": "jellyboost-grab", "jellyboostVersion": "10.11.11-jb.N"}` |
+| `GET /Jellyboost/Services/Ping` | `{"name": "jellyboost-grab", "jellyboostVersion": "12.4-jb.N"}` |
 
 - **`LibraryItem`:** `{"id": "<jellyfin item id, N format>", "kind": "movie|series|episode", "name", "originalTitle", "year", "path", "tmdbId", "imdbId", "tvdbId", "seriesId", "season", "episode"}`.
   - `path` is the path as Jellyfin sees it (`/media/...`). grab mounts the library at the same path.

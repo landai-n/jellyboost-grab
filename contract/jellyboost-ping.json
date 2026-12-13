@@ -11,7 +11,7 @@
     "status": 200,
     "body": {
       "name": "jellyboost-grab",
-      "jellyboostVersion": "10.11.11-jb.1"
+      "jellyboostVersion": "12.4-jb.1"
     }
   }
 }

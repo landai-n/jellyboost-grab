@@ -151,7 +151,7 @@ class JellyboostTests(unittest.TestCase):
     def test_scan_languages_tmdb_ping(self):
         calls = []
         answers = {"/Scan": None, "/Languages": {"household": ["fr", "en"], "users": []},
-                   "/Tmdb": {"apiKey": "K"}, "/Ping": {"name": "jellyboost-grab", "jellyboostVersion": "10.11.11-jb.1"}}
+                   "/Tmdb": {"apiKey": "K"}, "/Ping": {"name": "jellyboost-grab", "jellyboostVersion": "12.4-jb.1"}}
 
         def tr(m, u, h, b):
             calls.append((m, u, b))
@@ -164,7 +164,7 @@ class JellyboostTests(unittest.TestCase):
         self.assertEqual(jb.languages()["household"], ["fr", "en"])
         self.assertEqual(jb.tmdb_key(), "K")
         self.assertTrue(jb.ping())
-        self.assertEqual(jb.version, "10.11.11-jb.1")
+        self.assertEqual(jb.version, "12.4-jb.1")
 
     def test_ping_false_on_error_or_wrong_name(self):
         def boom(*a):
